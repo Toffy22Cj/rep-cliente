@@ -32,7 +32,7 @@ Item {
         RowLayout {
             Layout.fillWidth: true
             ComboBox { id: combo; Layout.fillWidth: true; model: root.asignaciones; textRole: "nombre"; onActivated: root.cargar() }
-            ToolButton { text: "↻"; font.pixelSize: 20; onClicked: root.cargar() }
+            BotonActualizar { onClicked: root.cargar() }
         }
         ListView {
             id: lista

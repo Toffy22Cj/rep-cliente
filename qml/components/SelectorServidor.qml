@@ -46,7 +46,7 @@ Dialog {
                 text: descubrimiento.buscando ? qsTr("Buscando…")
                       : qsTr("%n servidor(es) encontrado(s)", "", descubrimiento.servidores.length)
             }
-            AppButton { text: qsTr("↻ Buscar de nuevo"); variant: "secondary"; enabled: !descubrimiento.buscando; onClicked: descubrimiento.buscar() }
+            AppButton { text: qsTr("Buscar de nuevo"); variant: "secondary"; enabled: !descubrimiento.buscando; onClicked: descubrimiento.buscar() }
         }
 
         Repeater {

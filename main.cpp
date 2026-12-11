@@ -21,6 +21,13 @@
 
 int main(int argc, char *argv[])
 {
+#ifdef Q_OS_ANDROID
+    // El driver OpenGL ES de PowerVR (visto en BXM-8-256, Android 15) restaura mal los shaders
+    // que Qt guarda en disco: desde el segundo arranque las listas salen con cuadrantes de
+    // colores y el texto roto. Sin esa caché se compilan en cada arranque y se ven bien.
+    // No usar el renderizador Software: en Android no crea el contexto y queda en gris.
+    QCoreApplication::setAttribute(Qt::AA_DisableShaderDiskCache);
+#endif
     QGuiApplication app(argc, argv);
     // Necesarios para que QSettings use una ubicación estable (perfil de sesión, URL de API)
     QGuiApplication::setOrganizationName(QStringLiteral("REP"));

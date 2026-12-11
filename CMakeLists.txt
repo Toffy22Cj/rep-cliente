@@ -108,6 +108,7 @@ set(QML_FILES
     qml/components/Avatar.qml
     qml/components/Badge.qml
     qml/components/BannerConexion.qml
+    qml/components/BotonActualizar.qml
     qml/components/Toast.qml
     qml/components/SelectorPeriodo.qml
     qml/components/ResultadoActividad.qml

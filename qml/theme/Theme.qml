@@ -46,7 +46,7 @@ QtObject {
     readonly property color teal: "#0D9488"
 
     // ---- Tipografía (px) ----
-    readonly property string fontFamily: "Inter, Segoe UI, Roboto, Noto Sans, sans-serif"
+    readonly property string fontFamily: Qt.platform.os === "android" ? "Roboto" : "sans-serif"
     readonly property int fontCaption: 12
     readonly property int fontBody: 14
     readonly property int fontSubtitle: 16

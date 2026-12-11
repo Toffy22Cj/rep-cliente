@@ -57,6 +57,7 @@ Page {
             ToolButton {
                 Accessible.name: qsTr("Menú de usuario")
                 onClicked: menu.open()
+                background: null
                 contentItem: Avatar { text: sessionManager.userInitials; size: 34 }
                 Menu {
                     id: menu

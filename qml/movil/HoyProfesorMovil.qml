@@ -38,7 +38,7 @@ Item {
                     Label { text: qsTr("Hola, %1").arg(sessionManager.userName); font.pixelSize: Theme.fontTitle; font.weight: Font.Bold; color: Theme.textPrimary }
                     Label { text: Qt.locale("es_CO").toString(new Date(), "dddd d 'de' MMMM"); color: Theme.textSecondary }
                 }
-                ToolButton { text: "↻"; font.pixelSize: 20; onClicked: root.cargar() }
+                BotonActualizar { onClicked: root.cargar() }
             }
 
             Card {

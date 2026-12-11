@@ -37,7 +37,7 @@ Page {
         RowLayout {
             Layout.fillWidth: true
             AppTextField { Layout.fillWidth: true; placeholderText: qsTr("Buscar…"); onTextChanged: root.busqueda = text }
-            ToolButton { text: "↻"; font.pixelSize: 20; onClicked: root.cargar() }
+            BotonActualizar { onClicked: root.cargar() }
         }
         Label { visible: root.error !== ""; text: root.error; color: Theme.danger; wrapMode: Text.WordWrap; Layout.fillWidth: true }
 

@@ -34,7 +34,7 @@ Item {
                 AppButton { text: qsTr("Hoy"); variant: root.soloHoy ? "primary" : "secondary"; onClicked: root.soloHoy = true }
                 AppButton { text: qsTr("Semana"); variant: root.soloHoy ? "secondary" : "primary"; onClicked: root.soloHoy = false }
                 Item { Layout.fillWidth: true }
-                ToolButton { text: "↻"; font.pixelSize: 20; onClicked: root.cargar() }
+                BotonActualizar { onClicked: root.cargar() }
             }
             Label {
                 visible: root.bloques.length === 0 && requests.enCurso === 0

@@ -49,7 +49,7 @@ Item {
                 }
             }
             Item { Layout.fillWidth: true }
-            ToolButton { text: "↻"; font.pixelSize: 20; Accessible.name: qsTr("Actualizar"); onClicked: root.cargar() }
+            BotonActualizar { onClicked: root.cargar() }
         }
 
         ListView {

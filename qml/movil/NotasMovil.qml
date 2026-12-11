@@ -49,7 +49,7 @@ Item {
                 Layout.fillWidth: true
                 SelectorPeriodo { id: selector; Layout.fillWidth: true; onCambiado: root.cargar() }
                 ToolButton { text: "⬇ PDF"; onClicked: api.abrir("/api/estudiante/" + sessionManager.userId + "/notas/pdf" + selector.parametro("?")) }
-                ToolButton { text: "↻"; font.pixelSize: 20; onClicked: root.cargar() }
+                BotonActualizar { onClicked: root.cargar() }
             }
 
             Label { visible: root.error !== ""; text: root.error; color: Theme.danger; wrapMode: Text.WordWrap; Layout.fillWidth: true }
