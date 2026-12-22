@@ -30,5 +30,13 @@ if(REP_BUILD_LAUNCHER AND NOT ANDROID)
             ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
             TIMEOUT 120
         )
+
+        qt_add_executable(tst_buildmanager tst_buildmanager.cpp)
+        target_link_libraries(tst_buildmanager PRIVATE repupdatercore Qt6::Test)
+        add_test(NAME tst_buildmanager COMMAND tst_buildmanager)
+        set_tests_properties(tst_buildmanager PROPERTIES
+            ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+            TIMEOUT 120
+        )
     endif()
 endif()
