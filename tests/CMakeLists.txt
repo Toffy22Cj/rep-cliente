@@ -46,5 +46,13 @@ if(REP_BUILD_LAUNCHER AND NOT ANDROID)
             ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
             TIMEOUT 120
         )
+
+        qt_add_executable(tst_dataprotection tst_dataprotection.cpp)
+        target_link_libraries(tst_dataprotection PRIVATE repupdatercore Qt6::Test)
+        add_test(NAME tst_dataprotection COMMAND tst_dataprotection)
+        set_tests_properties(tst_dataprotection PROPERTIES
+            ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+            TIMEOUT 120
+        )
     endif()
 endif()
