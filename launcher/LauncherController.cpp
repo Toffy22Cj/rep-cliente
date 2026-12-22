@@ -299,6 +299,7 @@ void LauncherController::proceedAfterBackendReady(const ProbeResult &probe)
                           .arg(m_config.bindHost)
                           .arg(m_config.port)
                           .arg(probe.serverId));
+        scheduleNonBlockingUpdateCheck();
         return;
     }
 
@@ -322,6 +323,69 @@ void LauncherController::proceedAfterBackendReady(const ProbeResult &probe)
                   QStringLiteral("Modo Escritorio activo (appRep PID=%1, backendOwned=%2)")
                       .arg(m_processManager.clientPid())
                       .arg(m_backendOwned ? QStringLiteral("true") : QStringLiteral("false")));
+    scheduleNonBlockingUpdateCheck();
+}
+
+void LauncherController::scheduleNonBlockingUpdateCheck()
+{
+    // Principio 1: la disponibilidad de REP tiene prioridad sobre las actualizaciones.
+    // Solo se ejecuta de forma asíncrona tras estar Running, si existe update.conf y rep-updater.
+    if (qEnvironmentVariable("REP_DISABLE_UPDATE_CHECK") == QLatin1String("1"))
+        return;
+
+    const QString updateConf = qEnvironmentVariable("REP_UPDATE_CONFIG").trimmed();
+    const QString defaultConf = (m_config.mode == LauncherMode::Server)
+                                    ? QStringLiteral("/etc/rep/update.conf")
+                                    : QDir(QFileInfo(m_config.configFilePath).absolutePath()).filePath(QStringLiteral("update.conf"));
+    const QString confPath = !updateConf.isEmpty() ? updateConf : defaultConf;
+    if (!QFileInfo::exists(confPath))
+        return;
+
+    const QString appDir = QCoreApplication::applicationDirPath();
+    const QStringList updaterCandidates = {
+        qEnvironmentVariable("REP_UPDATER_BIN").trimmed(),
+        QStringLiteral("/opt/rep/updater/rep-updater"),
+        QDir(appDir).filePath(QStringLiteral("rep-updater")),
+        QStringLiteral("/opt/rep/bin/rep-updater"),
+    };
+    QString updaterBin;
+    for (const QString &c : updaterCandidates) {
+        if (!c.isEmpty() && QFileInfo(c).isExecutable()) {
+            updaterBin = QFileInfo(c).absoluteFilePath();
+            break;
+        }
+    }
+    if (updaterBin.isEmpty())
+        return;
+
+    m_updateCheckProc = new QProcess(this);
+    QTimer *guard = new QTimer(m_updateCheckProc);
+    guard->setSingleShot(true);
+    connect(guard, &QTimer::timeout, m_updateCheckProc, [proc = m_updateCheckProc]() {
+        if (proc && proc->state() != QProcess::NotRunning)
+            proc->terminate();
+    });
+    connect(m_updateCheckProc, &QProcess::finished, this, [this, guard](int code, QProcess::ExitStatus) {
+        guard->stop();
+        const QByteArray out = m_updateCheckProc ? m_updateCheckProc->readAllStandardOutput() : QByteArray();
+        if (m_updateCheckProc) {
+            m_updateCheckProc->deleteLater();
+            m_updateCheckProc = nullptr;
+        }
+        const bool avail = (code == 10);
+        const QString summary = avail
+                                    ? QStringLiteral("Actualización disponible (rep-updater código 10)")
+                                    : (code == 0 ? QStringLiteral("REP actualizado")
+                                                 : QStringLiteral("Comprobación omitida/sin conexión (código=%1)").arg(code));
+        if (avail)
+            m_logger.info(QStringLiteral("LauncherController"), summary);
+        else
+            Q_UNUSED(out);
+        emit updateCheckCompleted(avail, summary);
+    });
+
+    m_updateCheckProc->start(updaterBin, {QStringLiteral("--config"), confPath, QStringLiteral("check"), QStringLiteral("--json")});
+    guard->start(15000);
 }
 
 void LauncherController::onClientExited(int exitCode, QProcess::ExitStatus exitStatus)

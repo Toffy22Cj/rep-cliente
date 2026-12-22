@@ -339,6 +339,7 @@ QString ConfigManager::defaultRuntimeDir(LauncherMode mode)
 QString ConfigManager::discoverBackendBinary(const QString &appDir)
 {
     const QStringList candidates = {
+        QStringLiteral("/opt/rep/current/bin/rep-server"),
         QDir(appDir).filePath(QStringLiteral("rep-server")),
         QDir(appDir).filePath(QStringLiteral("../libexec/rep-server")),
         QStringLiteral("/opt/rep/bin/rep-server"),
@@ -355,6 +356,7 @@ QString ConfigManager::discoverBackendBinary(const QString &appDir)
 QString ConfigManager::discoverClientBinary(const QString &appDir)
 {
     const QStringList candidates = {
+        QStringLiteral("/opt/rep/current/bin/appRep"),
         QDir(appDir).filePath(QStringLiteral("appRep")),
         QDir(appDir).filePath(QStringLiteral("../appRep")),
         QStringLiteral("/opt/rep/bin/appRep"),
@@ -367,6 +369,7 @@ QString ConfigManager::discoverClientBinary(const QString &appDir)
 QString ConfigManager::discoverStaticDir(const QString &appDir, const QString &backendBin)
 {
     QStringList candidates = {
+        QStringLiteral("/opt/rep/current/share/rep-server/static"),
         QDir(appDir).filePath(QStringLiteral("../share/rep-server/static")),
         QDir(appDir).filePath(QStringLiteral("static")),
         QStringLiteral("/opt/rep/share/rep-server/static"),

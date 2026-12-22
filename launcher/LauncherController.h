@@ -95,9 +95,11 @@ signals:
     void backendReady(const RepLauncher::ProbeResult &info, bool ownedByLauncher);
     void clientStarted(qint64 pid);
     void backendUnexpectedExit(int exitCode);
+    void updateCheckCompleted(bool updateAvailable, const QString &summary);
     void finished(int exitCode, const QString &message);
 
 private:
+    void scheduleNonBlockingUpdateCheck();
     void setState(LauncherState s);
     void fail(ExitCode code, const QString &reason);
     void complete(ExitCode code, const QString &message);
@@ -141,6 +143,7 @@ private:
     bool m_backendOwned = false;
     bool m_shuttingDown = false;
     bool m_finished = false;
+    QProcess *m_updateCheckProc = nullptr;
 };
 
 } // namespace RepLauncher

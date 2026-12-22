@@ -2,10 +2,13 @@
 #include "GitManager.h"
 #include "LogManager.h"
 #include "UpdateConfig.h"
+#include "UpdateManager.h"
 
 #include <QCommandLineOption>
 #include <QCommandLineParser>
 #include <QCoreApplication>
+#include <QDir>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -15,7 +18,7 @@ namespace {
 
 void printInfo(const RepUpdater::UpdateConfig &cfg)
 {
-    std::cout << "REP Updater v" << QCoreApplication::applicationVersion().toStdString() << " (Fase 1: GitManager)\n"
+    std::cout << "REP Updater v" << QCoreApplication::applicationVersion().toStdString() << "\n"
               << "  Config             : " << cfg.configFilePath.toStdString() << "\n"
               << "  Topología          : " << RepUpdater::topologyToString(cfg.topology).toStdString() << "\n"
               << "  Remoto / Rama      : " << cfg.defaultRemote.toStdString() << " / " << cfg.defaultBranch.toStdString() << "\n"
@@ -24,6 +27,8 @@ void printInfo(const RepUpdater::UpdateConfig &cfg)
               << "  Activación auto    : " << (cfg.automaticActivation ? "true" : "false") << "\n"
               << "  Build max_jobs     : " << cfg.maxJobs << "\n"
               << "  Build móvil auto   : " << (cfg.buildMobile ? "true" : "false") << "\n"
+              << "  Versions / Staging : " << cfg.versionsDir.toStdString() << " | " << cfg.stagingDir.toStdString() << "\n"
+              << "  State / Logs       : " << cfg.stateDir.toStdString() << " | " << cfg.logDir.toStdString() << "\n"
               << "  Repositorios       :\n";
     for (const auto &r : cfg.repositories) {
         std::cout << "    - [" << r.name.toStdString() << "] " << r.localPath.toStdString()
@@ -31,6 +36,27 @@ void printInfo(const RepUpdater::UpdateConfig &cfg)
                   << (r.expectedRemoteUrl.isEmpty() ? "" : ", esperado=" + r.expectedRemoteUrl.toStdString())
                   << ")\n";
     }
+}
+
+void printRecord(const RepUpdater::UpdateTransactionRecord &r)
+{
+    std::cout << "Transacción : " << r.transactionId.toStdString() << "\n"
+              << "  Estado    : " << RepUpdater::updateStateToString(r.state).toStdString() << "\n"
+              << "  Inicio    : " << r.startedAtUtc.toStdString() << "\n"
+              << "  Fin       : " << r.finishedAtUtc.toStdString() << "\n"
+              << "  Afectados : " << r.affectedComponents.join(QStringLiteral(", ")).toStdString() << "\n";
+    if (!r.buildSummary.isEmpty())
+        std::cout << "  Build     : " << r.buildSummary.toStdString() << "\n";
+    if (!r.validationSummary.isEmpty())
+        std::cout << "  Validación: " << r.validationSummary.toStdString() << "\n";
+    if (!r.backupPath.isEmpty())
+        std::cout << "  Backup    : " << r.backupPath.toStdString() << " (sha256=" << r.backupSha256.left(16).toStdString() << "...)\n";
+    if (!r.activatedReleaseId.isEmpty())
+        std::cout << "  Release   : " << r.activatedReleaseId.toStdString() << "\n";
+    if (r.rollbackPerformed)
+        std::cout << "  Rollback  : restaurado " << r.restoredReleaseId.toStdString() << "\n";
+    if (!r.failureReason.isEmpty())
+        std::cout << "  Motivo    : " << r.failureReason.toStdString() << "\n";
 }
 
 int mapStatusToExitCode(const QList<RepUpdater::GitCheckResult> &results, bool anyUpdate)
@@ -71,7 +97,7 @@ int main(int argc, char *argv[])
 
     QCommandLineParser parser;
     parser.setApplicationDescription(
-        QStringLiteral("REP Update System — verificación, análisis y gestión de actualizaciones basadas en Git puro."));
+        QStringLiteral("REP Update System — verificación, compilación aislada, activación atómica y rollback basados en Git puro."));
     parser.addHelpOption();
     parser.addVersionOption();
 
@@ -82,12 +108,31 @@ int main(int argc, char *argv[])
                                QStringLiteral("Emitir resultado estructurado en formato JSON."));
     QCommandLineOption saveConfigOpt(QStringLiteral("save-config"),
                                      QStringLiteral("Guardar configuración efectiva en update.conf (sin secretos) y salir."));
+    QCommandLineOption currentLinkOpt(QStringLiteral("current-link"),
+                                      QStringLiteral("Ruta del enlace simbólico current (por defecto <versions>/../current)."),
+                                      QStringLiteral("ruta"));
+    QCommandLineOption dbPathOpt(QStringLiteral("db"),
+                                 QStringLiteral("Ruta de rep.db para backup y migraciones."),
+                                 QStringLiteral("ruta"), QStringLiteral("/var/lib/rep/datos/rep.db"));
+    QCommandLineOption backupDirOpt(QStringLiteral("backup-dir"),
+                                    QStringLiteral("Directorio de backups SQLite."),
+                                    QStringLiteral("dir"), QStringLiteral("/var/backups/rep"));
+    QCommandLineOption healthUrlOpt(QStringLiteral("health-url"),
+                                    QStringLiteral("URL base HTTP para health check post-activación (p. ej. http://127.0.0.1:8080)."),
+                                    QStringLiteral("url"));
+    QCommandLineOption skipTestsOpt(QStringLiteral("skip-tests"),
+                                    QStringLiteral("Omitir ejecución de pruebas durante build (solo mantenimiento)."));
 
     parser.addOption(configOpt);
     parser.addOption(jsonOpt);
     parser.addOption(saveConfigOpt);
+    parser.addOption(currentLinkOpt);
+    parser.addOption(dbPathOpt);
+    parser.addOption(backupDirOpt);
+    parser.addOption(healthUrlOpt);
+    parser.addOption(skipTestsOpt);
     parser.addPositionalArgument(QStringLiteral("comando"),
-                                 QStringLiteral("check (por defecto) | verify | info"),
+                                 QStringLiteral("check (defecto) | verify | prepare | apply | rollback | status | history | info"),
                                  QStringLiteral("[comando]"));
     parser.process(app);
 
@@ -114,14 +159,71 @@ int main(int argc, char *argv[])
     RepLauncher::LogManager logger;
     if (cfg.loggingEnabled)
         logger.configure(cfg.logDir, cfg.maxLogBytes, cfg.logRetention);
-    RepUpdater::GitManager git(&logger);
+
+    const QString currentLink = parser.isSet(currentLinkOpt)
+                                    ? parser.value(currentLinkOpt)
+                                    : QDir(QFileInfo(cfg.versionsDir).absolutePath()).filePath(QStringLiteral("current"));
+
+    if (command == QLatin1String("status")) {
+        RepUpdater::UpdateManager mgr(cfg, &logger);
+        RepUpdater::UpdateTransactionRecord inter;
+        if (mgr.hasInterruptedTransaction(&inter))
+            std::cout << "[AVISO] Existe una transacción interrumpida sin finalizar:\n";
+        printRecord(mgr.readLastState());
+        return 0;
+    }
+
+    if (command == QLatin1String("history")) {
+        RepUpdater::UpdateManager mgr(cfg, &logger);
+        const auto hist = mgr.readHistory();
+        if (hist.isEmpty()) {
+            std::cout << "Sin transacciones registradas en " << mgr.historyFilePath().toStdString() << "\n";
+            return 0;
+        }
+        for (const auto &r : hist) {
+            std::cout << r.transactionId.toStdString() << " | "
+                      << RepUpdater::updateStateToString(r.state).toStdString() << " | "
+                      << r.startedAtUtc.toStdString() << " | "
+                      << r.activatedReleaseId.toStdString() << "\n";
+        }
+        return 0;
+    }
+
+    if (command == QLatin1String("prepare") || command == QLatin1String("apply")) {
+        RepUpdater::UpdateManager mgr(cfg, &logger);
+        RepUpdater::UpdateRunOptions opts;
+        opts.activate = (command == QLatin1String("apply"));
+        opts.currentLinkPath = currentLink;
+        opts.sqliteDbPath = parser.value(dbPathOpt);
+        opts.backupDir = parser.value(backupDirOpt);
+        if (parser.isSet(healthUrlOpt))
+            opts.healthCheckBaseUrl = QUrl(parser.value(healthUrlOpt));
+        opts.runBackendTests = !parser.isSet(skipTestsOpt);
+        opts.runClientTests = !parser.isSet(skipTestsOpt);
+
+        const auto rec = mgr.runUpdate(opts);
+        printRecord(rec);
+        return (rec.state == RepUpdater::UpdateState::Success ||
+                rec.state == RepUpdater::UpdateState::NoUpdates)
+                   ? 0
+                   : 1;
+    }
+
+    if (command == QLatin1String("rollback")) {
+        RepUpdater::UpdateManager mgr(cfg, &logger);
+        const QUrl hUrl = parser.isSet(healthUrlOpt) ? QUrl(parser.value(healthUrlOpt)) : QUrl();
+        const auto rec = mgr.performManualRollback(currentLink, {}, hUrl);
+        printRecord(rec);
+        return rec.rollbackPerformed ? 0 : 1;
+    }
 
     if (command != QLatin1String("check") && command != QLatin1String("verify")) {
         std::cerr << "Error: comando desconocido '" << command.toStdString()
-                  << "'. Use: check, verify o info.\n";
+                  << "'. Use: check, verify, prepare, apply, rollback, status, history o info.\n";
         return 2;
     }
 
+    RepUpdater::GitManager git(&logger);
     QList<RepUpdater::GitCheckResult> results;
     bool anyUpdate = false;
     for (const auto &repo : cfg.repositories) {
