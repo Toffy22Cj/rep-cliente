@@ -4,8 +4,9 @@
 
 REP es un sistema de gestión educativa que permite a profesores y estudiantes gestionar actividades académicas, exámenes, asistencia y calificaciones. El sistema está compuesto por:
 
-- **Frontend**: Aplicación de escritorio desarrollada en **Qt 6.8 + QML**
-- **Backend**: API REST desarrollada en **Spring Boot** (Java)
+- **Frontend (`appRep`)**: Aplicación de escritorio y móvil desarrollada en **Qt 6.8+ / QML**
+- **Launcher (`rep-launcher`)**: Ejecutable independiente en **C++17 / Qt 6** (`launcher/`, ver [docs/LAUNCHER.md](docs/LAUNCHER.md)) que administra el ciclo de vida de `rep-server` y `appRep` en modos Escritorio (`127.0.0.1`) y Servidor (`0.0.0.0` + `systemd`)
+- **Backend (`rep-server`)**: API REST en **Rust** (Axum + Tokio + SQLite WAL embebida / MySQL) con compatibilidad de contrato con el sistema original Spring Boot
 
 ---
 

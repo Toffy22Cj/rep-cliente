@@ -7,6 +7,12 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 find_package(Qt6 6.8 REQUIRED COMPONENTS Quick QuickControls2 Network)
 option(REP_BUILD_TESTS "Compilar las pruebas automáticas (QtTest/CTest)" ON)
+if(ANDROID)
+    set(REP_BUILD_LAUNCHER_DEF OFF)
+else()
+    set(REP_BUILD_LAUNCHER_DEF ON)
+endif()
+option(REP_BUILD_LAUNCHER "Compilar el gestor de ciclo de vida independiente rep-launcher" ${REP_BUILD_LAUNCHER_DEF})
 # QtKeychain: almacenamiento seguro del token en el llavero del sistema (escritorio).
 # Si está instalado fuera de las rutas estándar, use -DCMAKE_PREFIX_PATH=<ruta>.
 # En Android el token va al almacenamiento privado de la app (aislado por el sistema).
@@ -190,6 +196,42 @@ if(ANDROID)
     set(REP_BUILD_TESTS OFF)
 endif()
 
+if(REP_BUILD_LAUNCHER AND NOT ANDROID)
+    find_package(SQLite3 REQUIRED)
+
+    set(LAUNCHER_HEADERS
+        launcher/LogManager.h
+        launcher/SqliteBackupManager.h
+        launcher/ConfigManager.h
+        launcher/BackendMonitor.h
+        launcher/ProcessManager.h
+        launcher/LauncherController.h
+    )
+    set(LAUNCHER_SOURCES
+        launcher/LogManager.cpp
+        launcher/SqliteBackupManager.cpp
+        launcher/ConfigManager.cpp
+        launcher/BackendMonitor.cpp
+        launcher/ProcessManager.cpp
+        launcher/LauncherController.cpp
+    )
+
+    # Biblioteca independiente del launcher: solo Qt6::Core, Qt6::Network y SQLite3.
+    # No enlaza repcore ni Qt6::Quick para mantener mínima huella en Intel Celeron N4500.
+    qt_add_library(replaunchercore STATIC ${LAUNCHER_HEADERS} ${LAUNCHER_SOURCES})
+    target_include_directories(replaunchercore PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/launcher)
+    if(TARGET SQLite3::SQLite3)
+        set(REP_SQLITE3_TARGET SQLite3::SQLite3)
+    else()
+        set(REP_SQLITE3_TARGET SQLite::SQLite3)
+    endif()
+    target_link_libraries(replaunchercore PUBLIC Qt6::Core Qt6::Network ${REP_SQLITE3_TARGET})
+
+    qt_add_executable(rep-launcher launcher/main.cpp)
+    target_compile_definitions(rep-launcher PRIVATE PROJECT_VERSION_STRING="${PROJECT_VERSION}")
+    target_link_libraries(rep-launcher PRIVATE replaunchercore)
+endif()
+
 if(REP_BUILD_TESTS)
     find_package(Qt6 REQUIRED COMPONENTS Test)
     enable_testing()
@@ -202,3 +244,8 @@ install(TARGETS appRep
     LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
 )
+if(REP_BUILD_LAUNCHER AND NOT ANDROID)
+    install(TARGETS rep-launcher
+        RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+    )
+endif()

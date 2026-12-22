@@ -35,8 +35,15 @@ Envía un reporte detallado a: `security@mirepapp.com` (o contacta al Tech Lead 
 4. **Commit de archivos `.env` o llaves privadas** al repositorio.
 
 ## 🔄 Proceso de Actualización de Dependencias
-- Revisión mensual de librerías de terceros (Qt, OpenSSL, etc.).
-- actualización inmediata ante CVEs críticos.
+- Revisión mensual de librerías de terceros (Qt, OpenSSL, SQLite3, etc.).
+- Actualización inmediata ante CVEs críticos.
+
+## 🚀 Seguridad de `rep-launcher` (Escritorio y Servidor en Ubuntu)
+- **Aislamiento de red en Modo Escritorio:** `rep-launcher` enlaza `rep-server` exclusivamente a `127.0.0.1` (`SERVER_HOST=127.0.0.1`) y desactiva descubrimiento LAN, mDNS y hotspot, evitando exponer puertos innecesarios.
+- **Separación de modos y propiedad de procesos:** `desktop.lock` y `server.lock` son independientes; `rep-launcher` jamás detiene un backend que no inició y valida `PID`, `starttime` (`/proc/<pid>/stat`) y ejecutable (`/proc/<pid>/exe` / `cmdline`) antes de enviar señales en `stop`.
+- **Verificación dual de identidad:** comprueba simultáneamente `/actuator/health` y `/api/public/servidor` para no confundir servicios ajenos en el puerto con `rep-server`.
+- **Cero secretos en configuración o logs:** `launcher.conf` nunca guarda contraseñas ni tokens; `LogManager` redacta cabeceras `Authorization`, JWTs y contraseñas antes de escribir en disco.
+- **Protección de SQLite y respaldos:** directorios privados `0700`, archivos SQLite/secretos/backups `0600`, respaldos mediante la API oficial `sqlite3_backup` (online WAL o en frío) con verificación `PRAGMA integrity_check` y renombrado atómico.
 
 ---
-*Última actualización: Febrero 2026*
+*Última actualización: Diciembre 2026*

@@ -1,5 +1,16 @@
 # Changelog — REP Cliente (Qt 6 / QML)
 
+## [1.2.0] — 2026-12-22
+### Nuevo
+- **REP Launcher (`rep-launcher`, `launcher/`, `docs/LAUNCHER.md`)**: ejecutable independiente en C++17/Qt 6 (`Qt6::Core`, `Qt6::Network`, `SQLite3`) completamente desacoplado de `repcore` y `appRep`:
+  - **Modo Escritorio** (`--mode desktop`): arranca `rep-server` ligado solo a `127.0.0.1` sin exposición LAN, inyecta `REP_API_URL` a `appRep` sin alterar `QSettings`, reutiliza sin propiedad un backend institucional ya activo y cierra ordenadamente el backend propio (`SIGTERM` + checkpoint WAL) al salir.
+  - **Modo Servidor** (`--mode server`): enlaza `0.0.0.0` con descubrimiento LAN, independiente de la GUI, preparado para supervisión con `systemd` (`empaquetado/linux/rep-server-launcher.service`), con comandos `status`, `stop` (con validación de identidad `/proc/<pid>`), `backup` e `info`.
+  - **Respaldo SQLite oficial (`SqliteBackupManager`)**: utiliza `sqlite3_backup_init/step/finish` (seguro en caliente con WAL y en frío), `PRAGMA integrity_check`, escritura atómica y permisos `0600`.
+  - **Adaptación automática al hardware**: ajusta workers, timeouts y rotación de logs según los núcleos y RAM detectados (optimizado para Intel Celeron N4500 2C / 8 GB RAM y equipos mayores).
+  - **Logs rotados y sanitizados** (`LogManager`) y permisos POSIX estrictos (`0700`/`0600`).
+  - **Suite de pruebas automatizadas `tst_launcher`** (10 escenarios reales con procesos, variables de entorno, propiedad, fallos, duplicados y backups SQLite).
+  - **Despliegue Ubuntu**: `empaquetado/linux/instalar-ubuntu.sh`, `rep-server-launcher.service` y `rep.desktop`.
+
 ## [1.1.0] — 2026-11-14
 ### Nuevo
 - **App Android** para estudiante y profesor (`qml/movil/`, `android/`, `docs/ANDROID.md`):

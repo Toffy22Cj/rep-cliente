@@ -12,3 +12,13 @@ rep_prueba(tst_almacenlocal)
 rep_prueba(tst_sincronizacion)
 rep_prueba(tst_httpclient)
 rep_prueba(tst_descubrimiento)
+
+if(REP_BUILD_LAUNCHER AND NOT ANDROID)
+    qt_add_executable(tst_launcher tst_launcher.cpp)
+    target_link_libraries(tst_launcher PRIVATE replaunchercore Qt6::Test)
+    add_test(NAME tst_launcher COMMAND tst_launcher)
+    set_tests_properties(tst_launcher PROPERTIES
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+        TIMEOUT 120
+    )
+endif()
