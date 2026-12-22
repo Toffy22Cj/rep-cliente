@@ -1,6 +1,7 @@
 #include "ChangeAnalyzer.h"
 #include "GitManager.h"
 #include "LogManager.h"
+#include "SelfUpdateManager.h"
 #include "UpdateConfig.h"
 #include "UpdateManager.h"
 
@@ -122,6 +123,15 @@ int main(int argc, char *argv[])
                                     QStringLiteral("url"));
     QCommandLineOption skipTestsOpt(QStringLiteral("skip-tests"),
                                     QStringLiteral("Omitir ejecución de pruebas durante build (solo mantenimiento)."));
+    QCommandLineOption candidateOpt(QStringLiteral("candidate"),
+                                    QStringLiteral("Ruta del nuevo binario para comando self-update."),
+                                    QStringLiteral("ruta"));
+    QCommandLineOption targetBinOpt(QStringLiteral("target"),
+                                    QStringLiteral("Ruta del binario instalado a actualizar en self-update."),
+                                    QStringLiteral("ruta"));
+    QCommandLineOption shaOpt(QStringLiteral("sha256"),
+                              QStringLiteral("Hash SHA-256 esperado para self-update."),
+                              QStringLiteral("hash"));
 
     parser.addOption(configOpt);
     parser.addOption(jsonOpt);
@@ -131,8 +141,11 @@ int main(int argc, char *argv[])
     parser.addOption(backupDirOpt);
     parser.addOption(healthUrlOpt);
     parser.addOption(skipTestsOpt);
+    parser.addOption(candidateOpt);
+    parser.addOption(targetBinOpt);
+    parser.addOption(shaOpt);
     parser.addPositionalArgument(QStringLiteral("comando"),
-                                 QStringLiteral("check (defecto) | verify | prepare | apply | rollback | status | history | info"),
+                                 QStringLiteral("check (defecto) | verify | prepare | apply | rollback | self-update | status | history | info"),
                                  QStringLiteral("[comando]"));
     parser.process(app);
 
@@ -215,6 +228,23 @@ int main(int argc, char *argv[])
         const auto rec = mgr.performManualRollback(currentLink, {}, hUrl);
         printRecord(rec);
         return rec.rollbackPerformed ? 0 : 1;
+    }
+
+    if (command == QLatin1String("self-update")) {
+        RepUpdater::SelfUpdateRequest sreq;
+        sreq.candidateBinaryPath = parser.value(candidateOpt);
+        sreq.targetBinaryPath = parser.value(targetBinOpt);
+        sreq.expectedSha256 = parser.value(shaOpt);
+        sreq.componentName = QFileInfo(sreq.targetBinaryPath).fileName();
+        RepUpdater::SelfUpdateManager smgr(&logger);
+        const auto sres = smgr.applySelfUpdate(sreq);
+        if (!sres.ok) {
+            std::cerr << "Error en self-update: " << sres.errorMessage.toStdString() << "\n";
+            return 1;
+        }
+        std::cout << "Self-update de " << sreq.componentName.toStdString()
+                  << " completado (sha256=" << sres.activatedSha256.left(16).toStdString() << "...)\n";
+        return 0;
     }
 
     if (command != QLatin1String("check") && command != QLatin1String("verify")) {

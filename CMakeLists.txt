@@ -241,6 +241,7 @@ if(REP_BUILD_LAUNCHER AND NOT ANDROID)
             updater/ReleaseManager.h
             updater/DataProtectionManager.h
             updater/UpdateManager.h
+            updater/SelfUpdateManager.h
         )
         set(UPDATER_SOURCES
             updater/UpdateConfig.cpp
@@ -250,6 +251,7 @@ if(REP_BUILD_LAUNCHER AND NOT ANDROID)
             updater/ReleaseManager.cpp
             updater/DataProtectionManager.cpp
             updater/UpdateManager.cpp
+            updater/SelfUpdateManager.cpp
         )
 
         # Biblioteca independiente de REP Update System: reutiliza solo replaunchercore
