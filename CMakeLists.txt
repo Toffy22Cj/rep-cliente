@@ -13,6 +13,7 @@ else()
     set(REP_BUILD_LAUNCHER_DEF ON)
 endif()
 option(REP_BUILD_LAUNCHER "Compilar el gestor de ciclo de vida independiente rep-launcher" ${REP_BUILD_LAUNCHER_DEF})
+option(REP_BUILD_UPDATER "Compilar el sistema de actualizaciones independiente rep-updater" ${REP_BUILD_LAUNCHER_DEF})
 # QtKeychain: almacenamiento seguro del token en el llavero del sistema (escritorio).
 # Si está instalado fuera de las rutas estándar, use -DCMAKE_PREFIX_PATH=<ruta>.
 # En Android el token va al almacenamiento privado de la app (aislado por el sistema).
@@ -230,6 +231,29 @@ if(REP_BUILD_LAUNCHER AND NOT ANDROID)
     qt_add_executable(rep-launcher launcher/main.cpp)
     target_compile_definitions(rep-launcher PRIVATE PROJECT_VERSION_STRING="${PROJECT_VERSION}")
     target_link_libraries(rep-launcher PRIVATE replaunchercore)
+
+    if(REP_BUILD_UPDATER)
+        set(UPDATER_HEADERS
+            updater/UpdateConfig.h
+            updater/GitManager.h
+            updater/ChangeAnalyzer.h
+        )
+        set(UPDATER_SOURCES
+            updater/UpdateConfig.cpp
+            updater/GitManager.cpp
+            updater/ChangeAnalyzer.cpp
+        )
+
+        # Biblioteca independiente de REP Update System: reutiliza solo replaunchercore
+        # (LogManager, ConfigManager, SqliteBackupManager, BackendMonitor) sin tocar repcore ni appRep.
+        qt_add_library(repupdatercore STATIC ${UPDATER_HEADERS} ${UPDATER_SOURCES})
+        target_include_directories(repupdatercore PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/updater)
+        target_link_libraries(repupdatercore PUBLIC Qt6::Core replaunchercore)
+
+        qt_add_executable(rep-updater updater/main.cpp)
+        target_compile_definitions(rep-updater PRIVATE PROJECT_VERSION_STRING="${PROJECT_VERSION}")
+        target_link_libraries(rep-updater PRIVATE repupdatercore)
+    endif()
 endif()
 
 if(REP_BUILD_TESTS)
@@ -248,4 +272,9 @@ if(REP_BUILD_LAUNCHER AND NOT ANDROID)
     install(TARGETS rep-launcher
         RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
     )
+    if(REP_BUILD_UPDATER)
+        install(TARGETS rep-updater
+            RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+        )
+    endif()
 endif()

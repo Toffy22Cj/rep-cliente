@@ -46,8 +46,10 @@ cmake --build build -j
 
 La lógica del cliente (red, sesión, modelos y ViewModels) se compila como biblioteca estática
 `repcore`; `appRep` solo añade `main.cpp` y los QML. Por separado, `rep-launcher` se compila
-en `launcher/` sobre su propia biblioteca `replaunchercore` (solo `Qt6::Core`, `Qt6::Network`
-y `SQLite3`, sin acoplamiento con `repcore` ni `appRep`). Ver [LAUNCHER.md](LAUNCHER.md).
+en `launcher/` sobre `replaunchercore` (solo `Qt6::Core`, `Qt6::Network` y `SQLite3`) y
+`rep-updater` en `updater/` sobre `repupdatercore` (`Qt6::Core` + `replaunchercore`), sin
+acoplamiento con `repcore` ni `appRep`. Ver [LAUNCHER.md](LAUNCHER.md) y
+[UPDATE_SYSTEM.md](UPDATE_SYSTEM.md).
 
 ## Pruebas
 
@@ -65,6 +67,7 @@ QT_QPA_PLATFORM=offscreen ctest --test-dir build --output-on-failure
 | `tst_sincronizacion` | Cola de entregas: servidor que se apaga y vuelve, rechazo sin reintento, persistencia |
 | `tst_descubrimiento` | Búsqueda UDP/multicast, selección automática, reconexión por id y dirección manual |
 | `tst_launcher` | Ciclo de vida completo de `rep-launcher`: modos escritorio/servidor, verificación dual HTTP, propiedad de procesos, backups SQLite online/frío, adaptación al hardware y sanitización de logs |
+| `tst_gitmanager` | Fase 1 de `rep-updater`: verificación Git pura (9 escenarios), protección contra hooks y `reset --hard`, análisis de impacto multi-repo/monorepo (excluyendo móvil/docs) y `update.conf` |
 
 `tests/ServidorFalso.h` levanta un servidor HTTP local y un almacén de credenciales en
 memoria (las pruebas no tocan el llavero ni los datos reales: `QStandardPaths` en modo
