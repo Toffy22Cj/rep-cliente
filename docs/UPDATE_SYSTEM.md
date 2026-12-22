@@ -1,4 +1,4 @@
-# REP Update System — Fase 1 (`GitManager`, `UpdateConfig`, `ChangeAnalyzer`)
+# REP Update System — Arquitectura y Guía Operativa (Fases 1 a 7)
 
 `rep-updater` es un ejecutable independiente dentro de `rep-cliente/updater/` (`repupdatercore` + `rep-updater`), desacoplado de `repcore` y `appRep`, que implementa el sistema de actualizaciones de REP basado exclusivamente en **Git puro mediante Git CLI** (sin GitHub API ni servicios de terceros).
 
@@ -8,13 +8,13 @@
 
 | Fase | Entregable | Estado |
 |---|---|---|
-| **1** | **`GitManager` + `UpdateConfig` + `ChangeAnalyzer` + `tst_gitmanager`** | **Completada — pendiente revisión** |
-| 2 | `BuildManager` (Cargo + CMake aislados en staging) | Pendiente |
-| 3 | `ReleaseManager` (versiones inmutables, activación atómica y rollback) | Pendiente |
-| 4 | `DataProtectionManager` (reutilizando `SqliteBackupManager` + migraciones) | Pendiente |
-| 5 | Integración con `rep-launcher` (`UpdateManager` en modos escritorio y servidor) | Pendiente |
-| 6 | `SelfUpdateManager` (actualización recuperable de Launcher y Updater) | Pendiente |
-| 7 | Aceptación en Ubuntu real y hardware Intel Celeron N4500 | Pendiente |
+| **1** | `GitManager` + `UpdateConfig` + `ChangeAnalyzer` + `tst_gitmanager` | **Completada (`db9dbb9`)** |
+| **2** | `BuildManager` (Cargo + CMake aislados en staging) + `tst_buildmanager` | **Completada (`87ef9ff`)** |
+| **3** | `ReleaseManager` (versiones inmutables, activación atómica y rollback) + `tst_releasemanager` | **Completada (`1cbb7d0`)** |
+| **4** | `DataProtectionManager` (reutilizando `SqliteBackupManager` + migraciones dry-run) + `tst_dataprotection` | **Completada (`3b1a73b`)** |
+| **5** | `UpdateManager` + integración no bloqueante con `rep-launcher` + `tst_updatemanager` | **Completada (`3e49144`)** |
+| **6** | `SelfUpdateManager` (actualización recuperable de Launcher y Updater) + `tst_selfupdate` | **Completada (`c603388`)** |
+| **7** | Empaquetado Ubuntu (`systemd` service/timer, `sudoers`), aceptación y `REPORTE_UPDATE_SYSTEM.md` | **Completada (pendiente aceptación en Ubuntu/Celeron físico)** |
 
 ---
 
@@ -96,7 +96,7 @@ Cada invocación de `git` CLI aplica:
 
 ---
 
-## 6. Uso CLI (Fase 1)
+## 6. Uso CLI Completo
 
 ```bash
 # Ver configuración efectiva y repositorios administrados
@@ -109,6 +109,20 @@ rep-updater verify
 rep-updater check
 rep-updater check --json
 rep-updater --config /etc/rep/update.conf check --json
+
+# Preparar y compilar en staging sin activar la nueva versión
+rep-updater --config /etc/rep/update.conf prepare
+
+# Aplicar actualización completa (backup + migraciones + activación atómica + health check + rollback si falla)
+rep-updater --config /etc/rep/update.conf --health-url http://127.0.0.1:8080 apply
+
+# Consultar último estado, historial de transacciones o ejecutar rollback manual
+rep-updater --config /etc/rep/update.conf status
+rep-updater --config /etc/rep/update.conf history
+rep-updater --config /etc/rep/update.conf rollback
+
+# Actualización fuera de proceso de rep-launcher o rep-updater con respaldo .prev
+rep-updater self-update --candidate /opt/rep/staging/.../rep-launcher --target /opt/rep/bin/rep-launcher --sha256 <hash>
 
 # Guardar update.conf inicial (permisos 0600, sin secretos)
 rep-updater --save-config

@@ -1,0 +1,33 @@
+[Unit]
+Description=REP Update System — comprobación y preparación en segundo plano (sin privilegios root)
+Documentation=file:///opt/rep/share/doc/rep/UPDATE_SYSTEM.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=rep-updater
+Group=rep-updater
+WorkingDirectory=/opt/rep/staging
+
+# Por seguridad, la ejecución programada prepara y valida sin activar automáticamente
+# salvo que un administrador autorice la ventana de mantenimiento (apply).
+ExecStart=/opt/rep/updater/rep-updater --config /etc/rep/update.conf prepare
+
+# Endurecimiento y límites de recursos para Intel Celeron N4500 (2 núcleos, 8 GB RAM)
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+UMask=0077
+Nice=15
+IOSchedulingClass=idle
+MemoryHigh=1G
+MemoryMax=2G
+ReadWritePaths=/opt/rep/source /opt/rep/staging /opt/rep/versions /var/lib/rep/update-state /var/log/rep/updater

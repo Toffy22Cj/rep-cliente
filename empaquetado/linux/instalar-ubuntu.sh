@@ -20,6 +20,7 @@ set -euo pipefail
 LAUNCHER_BIN=""
 CLIENT_BIN=""
 SERVER_BIN=""
+UPDATER_BIN=""
 STATIC_DIR=""
 ICON_FILE=""
 DOC_FILE=""
@@ -31,13 +32,14 @@ while [[ $# -gt 0 ]]; do
     --launcher)     LAUNCHER_BIN="$2"; shift 2 ;;
     --client)       CLIENT_BIN="$2"; shift 2 ;;
     --server)       SERVER_BIN="$2"; shift 2 ;;
+    --updater)      UPDATER_BIN="$2"; shift 2 ;;
     --static)       STATIC_DIR="$2"; shift 2 ;;
     --icon)         ICON_FILE="$2"; shift 2 ;;
     --doc)          DOC_FILE="$2"; shift 2 ;;
     --mode)         INSTALL_MODE="$2"; shift 2 ;;
     --staging-root) STAGING_ROOT="$2"; shift 2 ;;
     -h|--help)
-      echo "Uso: sudo $0 --launcher <bin> --server <bin> --static <dir> [--client <bin>] [--doc <md>] [--icon <png>] [--mode desktop|server] [--staging-root <dir>]"
+      echo "Uso: sudo $0 --launcher <bin> --server <bin> --static <dir> [--client <bin>] [--updater <bin>] [--doc <md>] [--icon <png>] [--mode desktop|server] [--staging-root <dir>]"
       exit 0
       ;;
     *) echo "Opción desconocida: $1" >&2; exit 2 ;;
@@ -68,6 +70,10 @@ for f in "$LAUNCHER_BIN" "$SERVER_BIN"; do
 done
 if [[ -n "$CLIENT_BIN" && ! -x "$CLIENT_BIN" ]]; then
   echo "Error: binario --client no encontrado o no ejecutable: '${CLIENT_BIN}'" >&2
+  exit 1
+fi
+if [[ -n "$UPDATER_BIN" && ! -x "$UPDATER_BIN" ]]; then
+  echo "Error: binario --updater no encontrado o no ejecutable: '${UPDATER_BIN}'" >&2
   exit 1
 fi
 if [[ -z "$STATIC_DIR" || ! -f "$STATIC_DIR/admin/index.html" ]]; then
@@ -112,6 +118,9 @@ check_binary_deps "$LAUNCHER_BIN" "rep-launcher" 0
 if [[ -n "$CLIENT_BIN" ]]; then
   check_binary_deps "$CLIENT_BIN" "appRep" 1
 fi
+if [[ -n "$UPDATER_BIN" ]]; then
+  check_binary_deps "$UPDATER_BIN" "rep-updater" 0
+fi
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="${STAGING_ROOT%/}"
@@ -132,10 +141,13 @@ if [[ -z "$DOC_FILE" ]]; then
   done
 fi
 
-# 1. Usuario de sistema dedicado sin shell ni privilegios innecesarios (solo en instalación real)
+# 1. Usuarios de sistema dedicados sin shell ni privilegios innecesarios (solo en instalación real)
 if [[ "$IS_STAGED" == "0" ]]; then
   if ! id -u rep >/dev/null 2>&1; then
     useradd --system --home-dir /var/lib/rep --shell /usr/sbin/nologin --comment "REP Backend Service" rep
+  fi
+  if [[ -n "$UPDATER_BIN" ]] && ! id -u rep-updater >/dev/null 2>&1; then
+    useradd --system --home-dir /opt/rep/staging --shell /usr/sbin/nologin --comment "REP Update Builder" rep-updater
   fi
 
   # 2. Si es una actualización con servicio activo: respaldo SQLite online previo + parada limpia
@@ -244,6 +256,75 @@ if [[ ! -f "${ROOT}/etc/rep/launcher.conf" ]]; then
   } > "${ROOT}/etc/rep/launcher.conf"
   chmod 0640 "${ROOT}/etc/rep/launcher.conf"
   [[ "$IS_STAGED" == "0" ]] && chown root:rep "${ROOT}/etc/rep/launcher.conf"
+fi
+
+if [[ -n "$UPDATER_BIN" ]]; then
+  install -d -m 0755 "${ROOT}/opt/rep/updater" "${ROOT}/opt/rep/versions" "${ROOT}/opt/rep/source" "${ROOT}/opt/rep/staging"
+  install -m 0755 "$UPDATER_BIN" "${ROOT}/opt/rep/updater/rep-updater"
+  ln -sf /opt/rep/updater/rep-updater "${ROOT}/usr/local/bin/rep-updater"
+  install -m 0644 "$SCRIPT_DIR/rep-updater.service" "${ROOT}/etc/systemd/system/rep-updater.service"
+  install -m 0644 "$SCRIPT_DIR/rep-updater.timer" "${ROOT}/etc/systemd/system/rep-updater.timer"
+  if [[ -f "$SCRIPT_DIR/../../docs/UPDATE_SYSTEM.md" ]]; then
+    install -m 0644 "$SCRIPT_DIR/../../docs/UPDATE_SYSTEM.md" "${ROOT}/opt/rep/share/doc/rep/UPDATE_SYSTEM.md"
+  fi
+  if [[ "$IS_STAGED" == "0" ]]; then
+    install -d -m 0700 -o rep-updater -g rep-updater /var/lib/rep/update-state /var/log/rep/updater /opt/rep/staging /opt/rep/source
+    chown root:root /opt/rep/updater/rep-updater
+  else
+    install -d -m 0700 "${ROOT}/var/lib/rep/update-state" "${ROOT}/var/log/rep/updater"
+  fi
+  if [[ ! -f "${ROOT}/etc/rep/update.conf" ]]; then
+    cat > "${ROOT}/etc/rep/update.conf" <<'EOF'
+# Configuración de REP Update System (sin credenciales ni secretos)
+[git]
+topology=multirepo
+remote=origin
+branch=main
+fetch_timeout=120
+verify_signatures=false
+backend_repository=/opt/rep/source/backend
+backend_remote_url=git@github.com:Toffy22Cj/REP.git
+client_repository=/opt/rep/source/cliente
+client_remote_url=git@github.com:Toffy22Cj/rep-cliente.git
+
+[update]
+enabled=true
+check_on_start=true
+allow_offline=true
+automatic_build=true
+automatic_activation=false
+
+[build]
+max_jobs=2
+build_backend=true
+build_desktop=true
+build_launcher=true
+build_updater=true
+build_mobile=false
+
+[release]
+keep_previous_versions=2
+rollback_enabled=true
+health_check_timeout=60
+
+[backup]
+required_before_migration=true
+verify_integrity=true
+
+[paths]
+versions_dir=/opt/rep/versions
+staging_dir=/opt/rep/staging
+state_dir=/var/lib/rep/update-state
+log_dir=/var/log/rep/updater
+
+[logging]
+enabled=true
+max_size_mb=10
+retention=5
+EOF
+    chmod 0640 "${ROOT}/etc/rep/update.conf"
+    [[ "$IS_STAGED" == "0" ]] && chown root:rep-updater "${ROOT}/etc/rep/update.conf"
+  fi
 fi
 
 install -m 0644 "$SCRIPT_DIR/rep-server-launcher.service" "${ROOT}/etc/systemd/system/rep-server-launcher.service"

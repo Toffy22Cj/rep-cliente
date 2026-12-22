@@ -1,5 +1,16 @@
 # Changelog — REP Cliente (Qt 6 / QML)
 
+## [1.3.0] — 2026-12-22
+### Nuevo
+- **REP Update System (`rep-updater`, `updater/`, `docs/UPDATE_SYSTEM.md`, `docs/REPORTE_UPDATE_SYSTEM.md`)**: sistema de actualizaciones automáticas basado en Git puro (sin GitHub API ni servicios externos), desacoplado de `repcore` y `appRep`:
+  - **Fase 1 (`GitManager` + `UpdateConfig` + `ChangeAnalyzer`)**: soporte MultiRepo (`REP` + `rep-cliente`) y Monorepo, Git CLI endurecido (`core.hooksPath=/dev/null`, sin `reset --hard`, sin cambio automático de rama, exclusión estricta de móvil y documentación).
+  - **Fase 2 (`BuildManager`)**: compilación incremental aislada en `staging/` con Cargo/CMake, límite de concurrencia (`max_jobs`), verificación de espacio libre, `ldd`, SHA-256 y cancelación segura.
+  - **Fase 3 (`ReleaseManager`)**: versiones inmutables (`versions/release-*`), carry-forward de componentes sin cambios, intercambio atómico de enlace simbólico `current`, rollback y limpieza segura.
+  - **Fase 4 (`DataProtectionManager`)**: reutiliza `SqliteBackupManager` sin duplicación, ejecuta dry-run de migraciones SQL sobre copia verificada y aplica transaccionalmente en SQLite.
+  - **Fase 5 (`UpdateManager` + integración `rep-launcher`)**: máquina de estados completa, `state.json`/`history.json`, bloqueo `updater.lock`, recuperación tras cortes, health check dual post-activación con rollback automático y comprobación no bloqueante en `rep-launcher`.
+  - **Fase 6 (`SelfUpdateManager`)**: actualización fuera de proceso y recuperable para `rep-launcher` y `rep-updater` con respaldo `.prev`.
+  - **Fase 7 (Empaquetado Ubuntu y aceptación)**: `rep-updater.service`, `rep-updater.timer`, `rep-updater-sudoers.example`, `instalar-ubuntu.sh --updater`, 12 suites CTest y pruebas E2E en vivo.
+
 ## [1.2.0] — 2026-12-22
 ### Nuevo
 - **REP Launcher (`rep-launcher`, `launcher/`, `docs/LAUNCHER.md`)**: ejecutable independiente en C++17/Qt 6 (`Qt6::Core`, `Qt6::Network`, `SQLite3`) completamente desacoplado de `repcore` y `appRep`:

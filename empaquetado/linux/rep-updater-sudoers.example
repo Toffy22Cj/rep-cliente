@@ -1,0 +1,8 @@
+# Plantilla de privilegios estrictamente restringidos para activación en Ubuntu Server
+# Copiar (tras revisión administrativa) con `sudo visudo -f /etc/sudoers.d/rep-updater`
+#
+# El usuario `rep-updater` NO tiene acceso administrativo general ni puede ejecutar
+# comandos arbitrarios: solo puede reiniciar el servicio tras una activación validada.
+
+Cmnd_Alias REP_CONTROLLED_RESTART = /usr/bin/systemctl restart rep-server-launcher.service, /usr/bin/systemctl status rep-server-launcher.service
+rep-updater ALL=(root) NOPASSWD: REP_CONTROLLED_RESTART
