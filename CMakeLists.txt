@@ -238,12 +238,14 @@ if(REP_BUILD_LAUNCHER AND NOT ANDROID)
             updater/GitManager.h
             updater/ChangeAnalyzer.h
             updater/BuildManager.h
+            updater/ReleaseManager.h
         )
         set(UPDATER_SOURCES
             updater/UpdateConfig.cpp
             updater/GitManager.cpp
             updater/ChangeAnalyzer.cpp
             updater/BuildManager.cpp
+            updater/ReleaseManager.cpp
         )
 
         # Biblioteca independiente de REP Update System: reutiliza solo replaunchercore
