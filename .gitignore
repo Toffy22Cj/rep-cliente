@@ -85,3 +85,7 @@ CMakeLists.txt.user*
 # Builds locales
 build/
 build-*/
+
+# Archivos locales de IDE y herramientas
+.idea/
+aqtinstall.log

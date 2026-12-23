@@ -13,9 +13,9 @@ Repositorios: `REP` (backend Rust) y `rep-cliente` (cliente Qt/QML, `rep-launche
 | **3** | Rendimiento y optimización (Celeron N4500) | **COMPLETADA CON RIESGOS** | Caché incremental persistente (`staging/cache/{cargo-target,cmake-build}`) conectada en `UpdateManager`, `minFreeDiskMb=2048 MB`, `MemoryHigh=2500M`/`MemoryMax=4G` en `rep-updater.service`. Medición física en Celeron N4500 pendiente en Fase 6/7. |
 | **4** | Launcher (`rep-launcher-gui`) y `AdminWindow` | **COMPLETADA** | Implementado `rep-launcher-gui` reutilizando `replaunchercore` (sin tocar `rep-launcher` CLI/headless), `AdminWindow.qml` independiente en `appRep` con servicios/sesión compartidos, y filtro de profesores + recarga en `AssignmentsManagementPage`. |
 | **5** | Experiencia de usuario y funcionalidades | **COMPLETADA** | Añadidas confirmaciones de eliminación destructiva, `EmptyState`, `Toast` de éxito/error, accesibilidad (`Accessible.name`) y guarda `sincronizacion.enLinea` en `CourseManagementPage` y `SubjectManagementPage`. |
-| **6** | Pruebas integrales y validación real | **NO INICIADA** | Pendiente de autorización. |
-| **7** | Instalación, despliegue y producción | **NO INICIADA** | Pendiente de autorización. |
-| **8** | Mantenimiento y evolución | **NO INICIADA** | Pendiente de autorización. |
+| **6** | Pruebas integrales y validación real | **COMPLETADA CON RIESGOS** | `52/52` pruebas Rust + `clippy` limpio + `11/11` CTest + `TEST_REPORT.md`. Pendiente ejecución de `tst_descubrimiento` fuera de sandbox y pruebas físicas en LAN/Celeron N4500. |
+| **7** | Instalación, despliegue y producción | **COMPLETADA CON RIESGOS** | Instalador unificado, unidades `systemd`, `sudoers` mínimo y `PRODUCTION_READINESS.md` listos. Validación final en Ubuntu 26.04.1 LTS físico pendiente. |
+| **8** | Mantenimiento y evolución | **COMPLETADA** | Política de versionado, migraciones *expand-contract*, mantenimiento preventivo, recuperación y seguimiento centralizado documentados en `PRODUCTION_READINESS.md` y `ROADMAP.md`. |
 
 ## Matriz de permisos por rol (Fase 1)
 
