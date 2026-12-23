@@ -1,0 +1,11 @@
+[Unit]
+Description=Planificación periódica de REP Update System (Modo Servidor)
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=15m
+Persistent=true
+Unit=rep-updater.service
+
+[Install]
+WantedBy=timers.target

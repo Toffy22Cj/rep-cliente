@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=REP - Sistema Educativo
+GenericName=Gestión Educativa
+Comment=Inicia el servidor local REP (solo loopback) y el cliente de escritorio
+Exec=/opt/rep/bin/rep-launcher --mode desktop
+Icon=/opt/rep/share/icons/rep-cliente.png
+Terminal=false
+Categories=Education;
+StartupNotify=true
+SingleMainWindow=true
