@@ -182,6 +182,25 @@ bool UpdateManager::removeMaintenanceMarker(const QString &markerPath)
     return QFile::remove(markerPath);
 }
 
+int UpdateManager::cleanupStagingTransactions(const QString &stagingDir, const QString &keepTxId)
+{
+    if (stagingDir.trimmed().isEmpty() || !UpdateConfig::isSafeAbsolutePath(stagingDir))
+        return 0;
+    QDir dir(stagingDir);
+    if (!dir.exists())
+        return 0;
+
+    int removed = 0;
+    const QStringList entries = dir.entryList({QStringLiteral("tx-*")}, QDir::Dirs | QDir::NoDotAndDotDot);
+    for (const QString &name : entries) {
+        if (!keepTxId.isEmpty() && name == keepTxId)
+            continue;
+        if (QDir(dir.filePath(name)).removeRecursively())
+            ++removed;
+    }
+    return removed;
+}
+
 QJsonObject UpdateManager::recordToJson(const UpdateTransactionRecord &rec)
 {
     auto mapToObj = [](const QMap<QString, QString> &m) {
@@ -445,9 +464,9 @@ UpdateTransactionRecord UpdateManager::runUpdate(const UpdateRunOptions &opts)
     QDir().mkpath(m_config.stateDir);
     RepLauncher::ConfigManager::hardenDirPermissions(m_config.stateDir);
 
-    // 0. Lock exclusivo anti-concurrencia
+    // 0. Lock exclusivo anti-concurrencia (staleLockTime=1h evita bloqueo permanente tras crash+reciclaje PID)
     QLockFile lock(lockFilePath());
-    lock.setStaleLockTime(0);
+    lock.setStaleLockTime(3600000);
     if (!lock.tryLock(0)) {
         rec.state = UpdateState::ActivationFailed;
         rec.finishedAtUtc = QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs);
@@ -455,9 +474,22 @@ UpdateTransactionRecord UpdateManager::runUpdate(const UpdateRunOptions &opts)
         return rec;
     }
 
+    // Recuperación automática de transacciones interrumpidas: limpiar staging/tx-* huérfanos
+    UpdateTransactionRecord prevInterrupted;
+    if (hasInterruptedTransaction(&prevInterrupted)) {
+        const int cleaned = cleanupStagingTransactions(m_config.stagingDir);
+        if (m_logger) {
+            m_logger->warn(QStringLiteral("UpdateManager"),
+                           QStringLiteral("Recuperando transacción interrumpida %1 (estado=%2); limpiados %3 staging/tx-*")
+                               .arg(prevInterrupted.transactionId, updateStateToString(prevInterrupted.state))
+                               .arg(cleaned));
+        }
+    }
+
     auto finishAndArchive = [&](UpdateState finalState, const QString &reason = {}) -> UpdateTransactionRecord {
         transitionTo(rec, finalState, reason);
         appendHistory(rec);
+        cleanupStagingTransactions(m_config.stagingDir);
         lock.unlock();
         return rec;
     };
@@ -851,7 +883,7 @@ UpdateTransactionRecord UpdateManager::performManualRollback(
 
     QDir().mkpath(m_config.stateDir);
     QLockFile lock(lockFilePath());
-    lock.setStaleLockTime(0);
+    lock.setStaleLockTime(3600000);
     if (!lock.tryLock(0)) {
         rec.state = UpdateState::ActivationFailed;
         rec.finishedAtUtc = QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs);

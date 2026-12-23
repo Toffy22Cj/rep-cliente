@@ -157,6 +157,8 @@ public:
                                        const QString &reason,
                                        QString *errorOut = nullptr);
     static bool removeMaintenanceMarker(const QString &markerPath);
+    /** Limpia directorios staging/tx-* huérfanos o finalizados (nunca borra staging/cache). */
+    static int cleanupStagingTransactions(const QString &stagingDir, const QString &keepTxId = {});
 
 private:
     void transitionTo(UpdateTransactionRecord &rec, UpdateState newState, const QString &reason = {}) const;

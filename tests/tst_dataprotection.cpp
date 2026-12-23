@@ -141,6 +141,55 @@ private slots:
                  qPrintable(restoreErr));
         QCOMPARE(queryCount(dbPath, "SELECT COUNT(*) FROM estudiantes;"), 2);
     }
+
+    void corrupcionBaseDeDatosEscriturasConcurrentesWALYRetencion()
+    {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QDir root(tmp.path());
+        DataProtectionManager dpm;
+
+        // 1. Base de datos corrupta: verifyDatabase y createVerifiedBackup deben fallar sin dejar .tmp
+        const QString corruptPath = root.filePath(QStringLiteral("corrupt/rep.db"));
+        const QString bakDir = root.filePath(QStringLiteral("backups"));
+        QDir().mkpath(QFileInfo(corruptPath).absolutePath());
+        {
+            QFile f(corruptPath);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write("ESTO NO ES UN ARCHIVO SQLITE VALIDO 1234567890");
+            f.close();
+        }
+        QString details;
+        QVERIFY(!dpm.verifyDatabase(corruptPath, &details));
+        const ProtectedBackupRecord corruptBak = dpm.createVerifiedBackup(corruptPath, bakDir, false, 3);
+        QCOMPARE(corruptBak.ok, false);
+        QVERIFY(QDir(bakDir).entryList({QStringLiteral("*.tmp")}, QDir::Files | QDir::Hidden).isEmpty());
+        // restoreFromBackup también rechaza restaurar un respaldo corrupto
+        QString restErr;
+        QVERIFY(!dpm.restoreFromBackup(corruptPath, root.filePath(QStringLiteral("target/rep.db")), {}, false, &restErr));
+
+        // 2. Escrituras concurrentes en WAL mientras se generan múltiples backups con retención=2
+        const QString walDb = root.filePath(QStringLiteral("wal/rep.db"));
+        QDir().mkpath(QFileInfo(walDb).absolutePath());
+        sqlite3 *writer = nullptr;
+        QCOMPARE(sqlite3_open(QFile::encodeName(walDb).constData(), &writer), SQLITE_OK);
+        sqlite3_busy_timeout(writer, 5000);
+        QCOMPARE(sqlite3_exec(writer, "PRAGMA journal_mode=WAL; CREATE TABLE registros(id INTEGER PRIMARY KEY, v INT);", nullptr, nullptr, nullptr), SQLITE_OK);
+
+        for (int i = 1; i <= 4; ++i) {
+            const QByteArray sql = QStringLiteral("INSERT INTO registros(v) VALUES (%1);").arg(i).toUtf8();
+            QCOMPARE(sqlite3_exec(writer, sql.constData(), nullptr, nullptr, nullptr), SQLITE_OK);
+            const ProtectedBackupRecord rec = dpm.createVerifiedBackup(walDb, bakDir, /*backendRunning=*/true, /*retentionCount=*/2);
+            QVERIFY2(rec.ok, qPrintable(rec.errorMessage));
+            QVERIFY(dpm.verifyDatabase(rec.backupPath));
+            QTest::qWait(5);
+        }
+        sqlite3_close(writer);
+
+        // Retención estricta: solo deben quedar 2 backups en bakDir
+        const QStringList remaining = QDir(bakDir).entryList({QStringLiteral("rep-backup-*.db")}, QDir::Files);
+        QCOMPARE(remaining.size(), 2);
+    }
 };
 
 QTEST_MAIN(TestDataProtection)
