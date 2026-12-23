@@ -6,7 +6,7 @@ import "components"
 
 ApplicationWindow {
     id: window
-    visible: true
+    visible: !adminWindowLoader.active
     width: 1280
     height: 820
     minimumWidth: 960
@@ -72,7 +72,8 @@ ApplicationWindow {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: parent.bottom
-        initialItem: sessionManager.isAuthenticated ? dashboardFor(sessionManager.userRole) : loginComponent
+        initialItem: (sessionManager.isAuthenticated && sessionManager.userRole !== "ADMIN")
+                     ? dashboardFor(sessionManager.userRole) : loginComponent
 
         pushEnter: Transition {
             ParallelAnimation {
@@ -95,8 +96,28 @@ ApplicationWindow {
     function dashboardFor(role) {
         if (role === "ESTUDIANTE") return studentDashboard
         if (role === "PROFESOR") return teacherDashboard
-        if (role === "ADMIN") return adminDashboard
         return loginComponent
+    }
+
+    function shouldShowAdminWindow() {
+        return sessionManager.isAuthenticated
+               && sessionManager.userRole === "ADMIN"
+               && !sessionManager.debeCambiarContrasena
+    }
+
+    // Ventana independiente de administración en el mismo proceso appRep (servicios compartidos)
+    Loader {
+        id: adminWindowLoader
+        active: window.shouldShowAdminWindow()
+        source: "AdminWindow.qml"
+        onLoaded: {
+            if (item) {
+                item.closedByUser.connect(() => {
+                    if (sessionManager.isAuthenticated && sessionManager.userRole === "ADMIN")
+                        sessionManager.clear()
+                })
+            }
+        }
     }
 
     Component {
@@ -108,6 +129,10 @@ ApplicationWindow {
                     stackView.replace(null, Qt.resolvedUrl("pages/PerfilPage.qml"), { obligatorio: true })
                     return
                 }
+                if (sessionManager.userRole === "ADMIN") {
+                    // AdminWindow se activa automáticamente mediante adminWindowLoader
+                    return
+                }
                 const dash = dashboardFor(sessionManager.userRole)
                 if (dash !== loginComponent)
                     stackView.replace(null, dash)
@@ -117,7 +142,6 @@ ApplicationWindow {
 
     Component { id: studentDashboard; StudentDashboard {} }
     Component { id: teacherDashboard; TeacherDashboard {} }
-    Component { id: adminDashboard; AdminDashboard {} }
 
     // Sincronización autoritativa con el servidor al restaurar sesión (rol y cambio obligatorio de contraseña)
     ApiRequests { id: sessionSync }
@@ -148,8 +172,11 @@ ApplicationWindow {
                 if (!stackView.currentItem || stackView.currentItem.obligatorio !== true)
                     stackView.replace(null, Qt.resolvedUrl("pages/PerfilPage.qml"), { obligatorio: true })
             } else if (stackView.currentItem && stackView.currentItem.obligatorio === true) {
-                // Contraseña ya cambiada: se habilita el panel del rol
-                stackView.replace(null, dashboardFor(sessionManager.userRole))
+                // Contraseña ya cambiada: ADMIN pasa a AdminWindow, demás roles a su dashboard
+                if (sessionManager.userRole !== "ADMIN")
+                    stackView.replace(null, dashboardFor(sessionManager.userRole))
+                else
+                    stackView.replace(null, loginComponent)
             }
         }
     }

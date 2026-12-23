@@ -8,21 +8,40 @@ Page {
     id: root
     title: "Gestión de Asignaciones"
     background: Rectangle { color: Theme.background }
+    property var profesores: []
+
+    ApiRequests { id: requests }
+    Toast { id: toast }
 
     header: PageHeader {
         title: qsTr("Gestión de Asignaciones")
         subtitle: qsTr("Relación profesor · materia · curso")
         AppButton {
             text: qsTr("+ Nueva asignación")
+            enabled: sincronizacion.enLinea
             onClicked: createDialog.open()
+        }
+    }
+
+    Connections {
+        target: adminViewModel
+        function onOperationSuccess(msg) {
+            toast.mostrar(msg, "exito")
+            adminViewModel.loadAsignaciones()
+        }
+        function onErrorOccurred(err) {
+            toast.mostrar(err, "error")
         }
     }
 
     Component.onCompleted: {
         adminViewModel.loadAsignaciones()
-        adminViewModel.loadUsuarios() // Need professors
         adminViewModel.loadMaterias()
         adminViewModel.loadCursos()
+        requests.get("/admin/usuarios", datos => {
+            profesores = (datos || []).filter(u => u.rol === "PROFESOR" && u.activo)
+                .map(u => ({ id: u.id, nombre: (u.nombre + " " + u.apellido).trim() }))
+        })
     }
 
     // Main layout
@@ -94,7 +113,7 @@ Page {
             ComboBox {
                 id: profesorCombo
                 Layout.fillWidth: true
-                model: adminViewModel.usuarioModel
+                model: root.profesores
                 textRole: "nombre"
                 valueRole: "id"
             }
