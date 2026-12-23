@@ -105,7 +105,7 @@ struct UpdateRunOptions
     bool runClientTests = true;
     bool cargoOffline = false;
     bool cargoLocked = true;
-    quint64 minFreeDiskMb = 512;
+    quint64 minFreeDiskMb = 2048;
     QString cargoBin = QStringLiteral("cargo");
     QString cmakeBin = QStringLiteral("cmake");
     QString ctestBin = QStringLiteral("ctest");

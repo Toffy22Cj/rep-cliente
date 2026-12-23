@@ -10,7 +10,7 @@ Repositorios: `REP` (backend Rust) y `rep-cliente` (cliente Qt/QML, `rep-launche
 | **0** | Auditoría y estabilización P0 | **COMPLETADA CON RIESGOS** | P0 cerrados y verificados en código/tests (`48/48` Rust + `11/11` CTest + staging). Validación Ubuntu/systemd real pendiente en Fase 7. |
 | **1** | Seguridad y endurecimiento P1 | **COMPLETADA CON RIESGOS** | Hardening en `REP` (JWT pinning, `CAMBIO_CONTRASENA_OBLIGATORIO` en mantenimiento) y `rep-cliente` (sincronización autoritativa `/perfil`, bloqueo `403`, anti-inyección en `GitManager`, fix `CMakeLists.txt`, `ldd` fail-closed, sanitización de descarga). Pendiente validación de permisos multiusuario en Ubuntu real. |
 | **2** | Integridad y confiabilidad de datos | **COMPLETADA** | Recuperación automática de `staging/tx-*` huérfanos, `staleLockTime=1h`, pruebas de BD corrupta, escrituras concurrentes WAL, retención de backups y `PRAGMA foreign_keys=ON`. |
-| **3** | Rendimiento y optimización (Celeron N4500) | **NO INICIADA** | Pendiente de autorización. |
+| **3** | Rendimiento y optimización (Celeron N4500) | **COMPLETADA CON RIESGOS** | Caché incremental persistente (`staging/cache/{cargo-target,cmake-build}`) conectada en `UpdateManager`, `minFreeDiskMb=2048 MB`, `MemoryHigh=2500M`/`MemoryMax=4G` en `rep-updater.service`. Medición física en Celeron N4500 pendiente en Fase 6/7. |
 | **4** | Launcher (`rep-launcher-gui`) y `AdminWindow` | **NO INICIADA** | Pendiente de autorización. |
 | **5** | Experiencia de usuario y funcionalidades | **NO INICIADA** | Pendiente de autorización. |
 | **6** | Pruebas integrales y validación real | **NO INICIADA** | Pendiente de autorización. |

@@ -399,6 +399,20 @@ bool BuildManager::buildClientTargets(const BuildRequest &req,
     const QString buildDir = !req.persistentCmakeBuildDir.isEmpty()
                                  ? req.persistentCmakeBuildDir
                                  : QDir(req.transactionDir).filePath(QStringLiteral("build-desktop"));
+    // Si un buildDir persistente apunta a otro directorio fuente en CMakeCache.txt,
+    // CMake fallaría con "source does not match": invalidar caché de forma segura.
+    const QString cacheFile = QDir(buildDir).filePath(QStringLiteral("CMakeCache.txt"));
+    if (QFileInfo::exists(cacheFile)) {
+        QFile cf(cacheFile);
+        if (cf.open(QIODevice::ReadOnly | QIODevice::Text)) {
+            const QString content = QString::fromUtf8(cf.readAll());
+            const QString expectedLine = QStringLiteral("CMAKE_HOME_DIRECTORY:INTERNAL=%1")
+                                             .arg(QDir::cleanPath(req.clientSourceDir));
+            if (!content.contains(expectedLine)) {
+                QDir(buildDir).removeRecursively();
+            }
+        }
+    }
     QDir().mkpath(buildDir);
 
     QProcessEnvironment env = QProcessEnvironment::systemEnvironment();

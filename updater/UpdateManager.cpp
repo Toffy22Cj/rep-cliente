@@ -579,13 +579,15 @@ UpdateTransactionRecord UpdateManager::runUpdate(const UpdateRunOptions &opts)
         }
     }
 
-    // 4. BUILDING
+    // 4. BUILDING (con caché incremental persistente en staging/cache/ para Intel Celeron N4500)
     transitionTo(rec, UpdateState::Building);
     BuildRequest breq;
     breq.transactionId = rec.transactionId;
     breq.transactionDir = txDir;
     breq.backendSourceDir = backendSrcDir;
     breq.clientSourceDir = clientSrcDir;
+    breq.persistentCargoTargetDir = QDir(m_config.stagingDir).filePath(QStringLiteral("cache/cargo-target"));
+    breq.persistentCmakeBuildDir = QDir(m_config.stagingDir).filePath(QStringLiteral("cache/cmake-build"));
     breq.impact = impact;
     breq.config = m_config;
     breq.runBackendTests = opts.runBackendTests;
