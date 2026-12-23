@@ -1,4 +1,8 @@
-# Guía de Producción, Recuperación y Mantenimiento — REP (Fases 7 y 8)
+# Guía de Producción, Recuperación y Mantenimiento — REP
+
+> **Estado actual:** Implementado y probado automáticamente en estación de desarrollo. **NO validado todavía en Ubuntu 26.04.1 LTS ni en hardware físico Intel Celeron N4500.** Ver criterios de liberación al final.
+
+---
 
 ## 1. Instalación limpia en Ubuntu 26.04.1 LTS
 
@@ -21,6 +25,8 @@ sudo ./empaquetado/linux/instalar-ubuntu.sh \
   --updater ./rep-updater \
   --static ./static
 ```
+*(Nota: `rep-launcher-gui` se compila opcionalmente con `-DREP_BUILD_LAUNCHER_GUI=ON` en escritorio y no es requerido en Ubuntu Server headless.)*
+
 ### Habilitar privilegios mínimos de actualización y temporizador
 ```bash
 sudo cp empaquetado/linux/rep-updater-sudoers.example /etc/sudoers.d/rep-updater
@@ -29,7 +35,9 @@ sudo visudo -cf /etc/sudoers.d/rep-updater
 sudo systemctl enable --now rep-updater.timer
 ```
 
-## 2. Operaciones estándar de mantenimiento
+---
+
+## 2. Operaciones estándar
 
 | Operación | Comando |
 |---|---|
@@ -41,30 +49,69 @@ sudo systemctl enable --now rep-updater.timer
 | Rollback manual de software | `sudo -u rep-updater /opt/rep/updater/rep-updater --config /etc/rep/update.conf rollback` |
 | Salir de mantenimiento tras crash | `sudo -u rep-updater /opt/rep/updater/rep-updater --config /etc/rep/update.conf maintenance-off` |
 
-## 3. Procedimiento de recuperación ante fallos
+---
 
-1. **El nuevo release no arranca o falla health check:** `rep-updater apply` revierte automáticamente `/opt/rep/current` al release anterior, restaura el backup SQLite si hubo cambio de esquema sin tráfico servido, reinicia el servicio y retira `/run/rep/maintenance.json` solo tras confirmar salud.
-2. **Corte de energía o `SIGKILL` durante `apply`/`rollback`:**
-   - Si el equipo se reinició, `/run/rep/maintenance.json` (en `tmpfs`) se limpia automáticamente y `systemd` arranca `/opt/rep/current` (siempre íntegro por intercambio atómico).
-   - Si el servidor sigue bloqueado en modo mantenimiento (`503`), revisar `rep-updater status`, confirmar salud del backend y ejecutar `rep-updater maintenance-off`.
-3. **Restauración manual de base de datos (desastre):**
-   - Detener el servicio (`sudo systemctl stop rep-server-launcher.service`).
-   - Verificar integridad del respaldo: `sqlite3 /var/backups/rep/<backup>.db "PRAGMA integrity_check;"`.
-   - Reemplazar `/var/lib/rep/datos/rep.db` (eliminando `-wal`/`-shm` antiguos), asegurar `chown rep:rep` y `chmod 0600`, y arrancar el servicio.
+## 3. Matriz de recuperación ante interrupciones (11 puntos de fallo y reinicio)
 
-## 4. Política de versionado y evolución (Fase 8)
+| Punto de interrupción | Estado tras reinicio del equipo (`/run/rep` es `tmpfs`) | Recuperación |
+|---|---|---|
+| 1. Antes del backup | `current` sin cambios; `staging/tx-*` huérfano | Automática en el próximo `rep-updater` (limpia `staging/tx-*`) |
+| 2. Durante el backup | Archivo `.tmp` descartado; BD y backups previos intactos | Automática; servicio arranca normal |
+| 3. Tras activar mantenimiento / 4. Durante drenado | Al reiniciar, `/run/rep/maintenance.json` desaparece y el sistema arranca normal con `current` previo. Sin reinicio, el marcador persiste | Sin reinicio: `rep-updater maintenance-off` |
+| 5. Tras detener el backend (antes de cambiar `current`) | Al reiniciar, `systemd` arranca `current` previo intacto | Automática |
+| 6. Durante intercambio de `current` | `rename()` POSIX es atómico: `current` apunta al release previo o al nuevo completo (nunca a uno parcial) | Si apunta al nuevo y falla: `rep-updater rollback` |
+| 7. Durante dry-run de migración | Solo se toca una copia temporal; producción intacta | Automática |
+| 8. Durante migración SQLx al arrancar el nuevo backend | Si `rep-server` muere a mitad de migración, SQLx marca `success=0` (dirty) o revierte la transacción; tras reinicio, `rep-server` nuevo fallará al arrancar | Ejecutar `rep-updater rollback` + restaurar backup verificado previo (ver §4) |
+| 9. Durante inicio o HealthCheck del nuevo backend | **Crítico tras reinicio:** `/run/rep/maintenance.json` desaparece al reiniciar; si el nuevo release está roto, `systemd` reintenta hasta `StartLimitBurst=5` y queda en `failed`. `/var/lib/rep-updater/state.json` conserva `previousReleaseId` | Consultar `rep-updater status` y ejecutar `sudo -u rep-updater /opt/rep/updater/rep-updater --config /etc/rep/update.conf rollback` |
+| 10. Durante `self-update` de `rep-updater` | Release y backend ya están sanos; reemplazo usa `.new` + `fsync` + `rename` conservando `.prev` | Si falla: restaurar `/opt/rep/updater/rep-updater.prev` |
+| 11. Durante retirada del marcador | Si reinicia, `tmpfs` limpia el marcador. Sin reinicio, el backend sigue en `503` | Ejecutar `rep-updater maintenance-off` |
 
-- **Versionado semántico (`MAJOR.MINOR.PATCH`):** `main` es la única rama estable consumida por `rep-updater`.
-- **Regla de migraciones (expand-contract):** Toda nueva migración SQLx en `REP/migrations/sqlite/` debe ser **aditiva** y compatible hacia atrás con el release inmediatamente anterior para garantizar rollback de software sin pérdida de datos.
-- **Mantenimiento preventivo recomendado:**
-  - Revisar semanalmente `rep-updater history`, logs en `/var/log/rep` y `/var/log/rep-updater`, y espacio libre en disco (> 3 GB).
-  - Probar mensualmente la restauración de un respaldo en un archivo temporal (`PRAGMA integrity_check`).
-  - Mantener `verify_signatures=true` en `/etc/rep/update.conf` una vez importada la clave GPG/SSH del mantenedor.
+---
 
-## 5. Checklist obligatoria en hardware objetivo (antes de puesta en producción)
+## 4. Condiciones exactas para restauración de base de datos y migraciones
 
-- [ ] Instalación limpia en **Ubuntu 26.04.1 LTS** (sin `--staging-root`) verificando usuarios `rep` y `rep-updater`.
-- [ ] Verificación real de `systemd-tmpfiles --create /usr/lib/tmpfiles.d/rep.conf`, `visudo -cf /etc/sudoers.d/rep-updater` y `systemd-analyze verify`.
-- [ ] Prueba real de `rep-updater prepare` y `rep-updater apply` + `rollback` en **Intel Celeron N4500 (2 hilos / 8 GB RAM / NVMe)** midiendo tiempo y RAM pico.
-- [ ] Prueba multi-equipo en LAN escolar (descubrimiento UDP + mDNS + `appRep` escritorio + Android + `rep-launcher-gui`).
-- [ ] Configuración de clave SSH de solo lectura y `known_hosts` para `rep-updater` (o remoto HTTPS) y firma de commits (`verify_signatures=true`).
+- **Regla expand-contract:** Toda migración SQLx en `REP/migrations/sqlite/` debe ser **aditiva** (nunca `DROP TABLE`/`DROP COLUMN` destructivo en un solo release) para que el backend anterior siga siendo compatible con el esquema nuevo.
+- **Cuándo es segura la restauración automática de SQLite:**
+  1. La ventana de mantenimiento estuvo protegida con marcador (`/run/rep/maintenance.json`), garantizando **cero tráfico y cero escrituras de usuarios**.
+  2. El backend está **detenido**.
+  3. El respaldo supera `SHA-256` y `PRAGMA integrity_check`.
+- **Cuándo NO se debe restaurar automáticamente:** En cualquier **rollback manual posterior** cuando el release ya sirvió tráfico (restaurar sobrescribiría notas, asistencias o entregas nuevas). En ese caso se revierte solo el software (`rep-updater rollback`) y cualquier restauración de BD es una decisión explícita del administrador tras detener el servicio:
+  ```bash
+  sudo systemctl stop rep-server-launcher.service
+  sqlite3 /var/backups/rep/<backup>.db "PRAGMA integrity_check;"
+  sudo -u rep cp -f /var/backups/rep/<backup>.db /var/lib/rep/datos/rep.db.restore
+  sudo -u rep rm -f /var/lib/rep/datos/rep.db-wal /var/lib/rep/datos/rep.db-shm
+  sudo -u rep mv -f /var/lib/rep/datos/rep.db.restore /var/lib/rep/datos/rep.db
+  sudo chmod 0600 /var/lib/rep/datos/rep.db
+  sudo systemctl start rep-server-launcher.service
+  ```
+
+---
+
+## 5. Estrategia de firmas y cadena de actualización
+
+1. **Firmas criptográficas:** En producción, activar `verify_signatures=true` en `/etc/rep/update.conf` e importar la llave GPG/SSH del mantenedor en el llavero de `rep-updater`.
+2. **Releases versionados:** Etiquetar cada liberación estable en `main` con tags anotados firmados (`git tag -s vX.Y.Z`) y mantener `expectedRemoteUrl` configurado (SSH de solo lectura o HTTPS).
+3. **Verificación de artefactos:** Cada release en `/opt/rep/versions/<id>/manifest.json` registra SHA-256 por binario; `ReleaseManager::validateRelease()` valida existencia, permisos ejecutables, SHA-256 y `ldd` (fail-closed) antes de activar.
+
+---
+
+## 6. Metodología de medición en Intel Celeron N4500 (2 hilos / 8 GB RAM / NVMe)
+
+Ejecutar en el equipo objetivo antes de habilitar `rep-updater.timer`:
+1. **Compilación limpia e incremental:** medir con `/usr/bin/time -v` (RSS pico en KB, tiempo real y % CPU) tanto `cargo build --release --jobs 2` como `cmake --build --parallel 2`. Verificar que el RSS pico permanezca por debajo de `MemoryMax=4G` (si supera 3.2 GB, reducir `max_jobs=1` en `/etc/rep/update.conf`).
+2. **Espacio en disco:** medir `du -sh /opt/rep/staging /opt/rep/versions /var/backups/rep`.
+3. **Tiempos operativos:** registrar tiempo de arranque de `rep-server-launcher.service`, tiempo total de `rep-updater apply` y tiempo de `rep-updater rollback`.
+4. **Red LAN real (pendiente fuera de sandbox):**
+   - Ejecutar `ctest --test-dir build -R tst_descubrimiento --output-on-failure` fuera de sandbox.
+   - Validar descubrimiento UDP `47800`/`47801` y mDNS (`_rep._tcp.local.`) entre servidor Ubuntu y al menos dos clientes (escritorio `appRep`, móvil Android y `rep-launcher-gui`), incluyendo cambio de IP y reconexión.
+
+---
+
+## 7. Criterios definitivos para liberar REP en producción
+
+- [ ] Instalación limpia en **Ubuntu 26.04.1 LTS** (sin `--staging-root`) verificando usuarios `rep` y `rep-updater`, `systemd-tmpfiles --create` y `visudo -cf /etc/sudoers.d/rep-updater`.
+- [ ] `systemd-analyze verify` en verde para las 3 unidades en Ubuntu real.
+- [ ] Prueba real de `prepare` → `apply` → `rollback` → `maintenance-off` en **Intel Celeron N4500** con medición de RAM pico (< `MemoryMax=4G`).
+- [ ] `tst_descubrimiento` ejecutada fuera de sandbox + prueba multi-equipo en LAN escolar.
+- [ ] `verify_signatures=true` configurado con clave autorizada del mantenedor.

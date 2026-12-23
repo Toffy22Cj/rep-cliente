@@ -90,12 +90,21 @@ void LauncherGuiController::runAsyncTool(
 
 void LauncherGuiController::refreshStatus()
 {
-    RepLauncher::LauncherController ctrl(m_config);
-    const auto rep = ctrl.queryServerStatus(1200);
-    m_backendHealthy = (rep.httpProbe.status == RepLauncher::ProbeStatus::RepHealthy);
-    m_backendSummary = rep.summary;
-    m_backendPid = rep.backendPid;
-    emit statusChanged();
+    if (m_probeInFlight)
+        return;
+    m_probeInFlight = true;
+    m_monitor.probeOnce(
+        m_config.localProbeBaseUrl(),
+        1200,
+        [this](const RepLauncher::ProbeResult &probe) {
+            m_probeInFlight = false;
+            m_backendHealthy = (probe.status == RepLauncher::ProbeStatus::RepHealthy);
+            m_backendSummary = probe.detail.isEmpty()
+                                   ? (m_backendHealthy ? QStringLiteral("Backend REP saludable")
+                                                       : QStringLiteral("Backend sin respuesta"))
+                                   : probe.detail;
+            emit statusChanged();
+        });
 }
 
 void LauncherGuiController::startServerDetached()

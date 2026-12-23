@@ -69,6 +69,8 @@ private:
                       const std::function<void(int exitCode, const QString &stdOut, const QString &stdErr)> &onDone);
 
     RepLauncher::LauncherConfig m_config;
+    RepLauncher::BackendMonitor m_monitor;
+    bool m_probeInFlight = false;
     bool m_backendHealthy = false;
     QString m_backendSummary = QStringLiteral("Consultando estado…");
     qint64 m_backendPid = 0;

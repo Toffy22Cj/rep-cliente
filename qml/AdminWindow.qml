@@ -39,7 +39,7 @@ ApplicationWindow {
 
     function navigateTo(pageUrl) {
         activeRoute = pageUrl
-        adminStack.replace(null, Qt.resolvedUrl(pageUrl))
+        stackView.replace(null, Qt.resolvedUrl(pageUrl))
     }
 
     onClosing: closedByUser()
@@ -124,9 +124,9 @@ ApplicationWindow {
             }
         }
 
-        // Área de contenido con StackView independiente
+        // Área de contenido con StackView independiente (id "stackView" para compatibilidad con UserChip/PageHeader)
         StackView {
-            id: adminStack
+            id: stackView
             Layout.fillWidth: true
             Layout.fillHeight: true
             initialItem: Qt.resolvedUrl("pages/AdminDashboard.qml")
