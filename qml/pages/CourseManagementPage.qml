@@ -12,11 +12,17 @@ Page {
 
     Component.onCompleted: adminViewModel.loadCursos()
 
+    Toast { id: toast }
+
     Connections {
         target: adminViewModel
         function onOperationSuccess(msg) {
+            toast.mostrar(msg, "exito")
             adminViewModel.loadCursos()
             createDialog.close()
+        }
+        function onErrorOccurred(err) {
+            toast.mostrar(err, "error")
         }
     }
 
@@ -30,13 +36,23 @@ Page {
         Button {
             text: "+ Nuevo Curso"
             highlighted: true
+            enabled: sincronizacion.enLinea
             onClicked: createDialog.openCreate()
+        }
+
+        EmptyState {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            visible: courseList.count === 0
+            title: qsTr("No hay cursos registrados")
+            message: qsTr("Cree el primer grado y grupo con «+ Nuevo Curso».")
         }
 
         ListView {
             id: courseList
             Layout.fillWidth: true
             Layout.fillHeight: true
+            visible: count > 0
             clip: true
             model: adminViewModel.cursoModel
             spacing: 8
@@ -69,13 +85,17 @@ Page {
                     Button {
                         text: "✏️"
                         flat: true
+                        enabled: sincronizacion.enLinea
+                        Accessible.name: qsTr("Editar curso")
                         onClicked: createDialog.openEdit(model.id, model.grado, model.grupo)
                     }
 
                     Button {
                         text: "🗑️"
                         flat: true
-                        onClicked: adminViewModel.deleteCurso(model.id)
+                        enabled: sincronizacion.enLinea
+                        Accessible.name: qsTr("Eliminar curso")
+                        onClicked: deleteDialog.openWith(model.id, "Grado " + model.grado + " - Grupo " + model.grupo)
                     }
                 }
             }
@@ -134,5 +154,23 @@ Page {
             }
             gradoField.clear(); grupoField.clear()
         }
+    }
+
+    Dialog {
+        id: deleteDialog
+        anchors.centerIn: parent
+        width: 380
+        modal: true
+        title: qsTr("Eliminar curso")
+        standardButtons: Dialog.Yes | Dialog.No
+        property int targetId: 0
+        property string targetLabel: ""
+        function openWith(id, label) { targetId = id; targetLabel = label; open() }
+        Label {
+            width: parent.width
+            wrapMode: Text.WordWrap
+            text: qsTr("¿Seguro que desea eliminar «%1»? Esta acción no puede deshacerse.").arg(deleteDialog.targetLabel)
+        }
+        onAccepted: adminViewModel.deleteCurso(targetId)
     }
 }

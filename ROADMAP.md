@@ -12,7 +12,7 @@ Repositorios: `REP` (backend Rust) y `rep-cliente` (cliente Qt/QML, `rep-launche
 | **2** | Integridad y confiabilidad de datos | **COMPLETADA** | Recuperación automática de `staging/tx-*` huérfanos, `staleLockTime=1h`, pruebas de BD corrupta, escrituras concurrentes WAL, retención de backups y `PRAGMA foreign_keys=ON`. |
 | **3** | Rendimiento y optimización (Celeron N4500) | **COMPLETADA CON RIESGOS** | Caché incremental persistente (`staging/cache/{cargo-target,cmake-build}`) conectada en `UpdateManager`, `minFreeDiskMb=2048 MB`, `MemoryHigh=2500M`/`MemoryMax=4G` en `rep-updater.service`. Medición física en Celeron N4500 pendiente en Fase 6/7. |
 | **4** | Launcher (`rep-launcher-gui`) y `AdminWindow` | **COMPLETADA** | Implementado `rep-launcher-gui` reutilizando `replaunchercore` (sin tocar `rep-launcher` CLI/headless), `AdminWindow.qml` independiente en `appRep` con servicios/sesión compartidos, y filtro de profesores + recarga en `AssignmentsManagementPage`. |
-| **5** | Experiencia de usuario y funcionalidades | **NO INICIADA** | Pendiente de autorización. |
+| **5** | Experiencia de usuario y funcionalidades | **COMPLETADA** | Añadidas confirmaciones de eliminación destructiva, `EmptyState`, `Toast` de éxito/error, accesibilidad (`Accessible.name`) y guarda `sincronizacion.enLinea` en `CourseManagementPage` y `SubjectManagementPage`. |
 | **6** | Pruebas integrales y validación real | **NO INICIADA** | Pendiente de autorización. |
 | **7** | Instalación, despliegue y producción | **NO INICIADA** | Pendiente de autorización. |
 | **8** | Mantenimiento y evolución | **NO INICIADA** | Pendiente de autorización. |

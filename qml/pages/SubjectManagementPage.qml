@@ -12,11 +12,17 @@ Page {
 
     Component.onCompleted: adminViewModel.loadMaterias()
 
+    Toast { id: toast }
+
     Connections {
         target: adminViewModel
         function onOperationSuccess(msg) {
+            toast.mostrar(msg, "exito")
             adminViewModel.loadMaterias()
             createDialog.close()
+        }
+        function onErrorOccurred(err) {
+            toast.mostrar(err, "error")
         }
     }
 
@@ -30,13 +36,23 @@ Page {
         Button {
             text: "+ Nueva Materia"
             highlighted: true
+            enabled: sincronizacion.enLinea
             onClicked: createDialog.openCreate()
+        }
+
+        EmptyState {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            visible: subjectList.count === 0
+            title: qsTr("No hay materias registradas")
+            message: qsTr("Cree la primera asignatura con «+ Nueva Materia».")
         }
 
         ListView {
             id: subjectList
             Layout.fillWidth: true
             Layout.fillHeight: true
+            visible: count > 0
             clip: true
             model: adminViewModel.materiaModel
             spacing: 8
@@ -69,13 +85,17 @@ Page {
                     Button {
                         text: "✏️"
                         flat: true
+                        enabled: sincronizacion.enLinea
+                        Accessible.name: qsTr("Editar materia")
                         onClicked: createDialog.openEdit(model.id, model.nombre)
                     }
 
                     Button {
                         text: "🗑️"
                         flat: true
-                        onClicked: adminViewModel.deleteMateria(model.id)
+                        enabled: sincronizacion.enLinea
+                        Accessible.name: qsTr("Eliminar materia")
+                        onClicked: deleteDialog.openWith(model.id, model.nombre)
                     }
                 }
             }
@@ -121,5 +141,23 @@ Page {
             }
             nombreField.clear()
         }
+    }
+
+    Dialog {
+        id: deleteDialog
+        anchors.centerIn: parent
+        width: 380
+        modal: true
+        title: qsTr("Eliminar materia")
+        standardButtons: Dialog.Yes | Dialog.No
+        property int targetId: 0
+        property string targetLabel: ""
+        function openWith(id, label) { targetId = id; targetLabel = label; open() }
+        Label {
+            width: parent.width
+            wrapMode: Text.WordWrap
+            text: qsTr("¿Seguro que desea eliminar «%1»? Esta acción no puede deshacerse.").arg(deleteDialog.targetLabel)
+        }
+        onAccepted: adminViewModel.deleteMateria(targetId)
     }
 }
