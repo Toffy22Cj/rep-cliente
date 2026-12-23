@@ -12,16 +12,16 @@ User=rep
 Group=rep
 WorkingDirectory=/var/lib/rep
 RuntimeDirectory=rep
-RuntimeDirectoryMode=0700
+RuntimeDirectoryMode=0770
 StateDirectory=rep
 StateDirectoryMode=0700
 LogsDirectory=rep
 LogsDirectoryMode=0700
 ConfigurationDirectory=rep
-ConfigurationDirectoryMode=0750
+ConfigurationDirectoryMode=0755
 
-# Supervisión y recuperación delegadas a systemd (rep-launcher no implementa bucle redundante)
-ExecStart=/opt/rep/bin/rep-launcher --mode server --config /etc/rep/launcher.conf start
+# Supervisión y recuperación delegadas a systemd (siempre ejecuta la versión activa en /opt/rep/current)
+ExecStart=/opt/rep/current/bin/rep-launcher --mode server --config /etc/rep/launcher.conf start
 KillSignal=SIGTERM
 KillMode=mixed
 TimeoutStartSec=30

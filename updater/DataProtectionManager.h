@@ -20,25 +20,25 @@ struct ProtectedBackupRecord
     QString errorMessage;
 };
 
-struct MigrationResult
+struct MigrationDryRunResult
 {
     bool ok = false;
     bool dryRunPassed = false;
     bool backupCreated = false;
     ProtectedBackupRecord backup;
-    QStringList appliedVersions;
-    QStringList skippedVersions;
-    QString failedVersion;
+    QStringList beforeSqlxVersions;
+    QStringList afterSqlxVersions;
     QString errorMessage;
 };
 
 /**
- * Protege los datos escolares en SQLite durante las actualizaciones:
+ * Protege los datos escolares en SQLite durante las actualizaciones (compatible con SQLx):
  *  - Reutiliza directamente `RepLauncher::SqliteBackupManager` (cero duplicación de backup).
- *  - Calcula y registra el hash SHA-256 de cada respaldo verificado.
- *  - Ejecuta migraciones SQL versionadas primero en dry-run sobre una copia del respaldo y solo
- *    después de forma transaccional (`BEGIN IMMEDIATE ... COMMIT`) en la base real.
- *  - Mantiene la restauración de BD como operación explícita y separada del rollback de binarios.
+ *  - NO ejecuta SQL directamente sobre la BD de producción ni mantiene una tabla paralela;
+ *    el único motor de migraciones es SQLx (`_sqlx_migrations`) dentro de `rep-server`.
+ *  - Valida migraciones en dry-run ejecutando el binario candidato `rep-server --migrate-only`
+ *    contra una copia temporal del respaldo y comprobando `PRAGMA integrity_check`.
+ *  - Mantiene la restauración de BD como operación atómica separada (exigiendo backend detenido).
  */
 class DataProtectionManager
 {
@@ -56,38 +56,35 @@ public:
                                                const QString &stateDirForRecord = {}) const;
 
     /**
-     * Aplica migraciones `.sql` pendientes de `migrationsDir` sobre `dbPath`:
+     * Valida en dry-run las migraciones SQLx del binario candidato `rep-server` sobre una copia
+     * temporal aislada del respaldo, sin modificar nunca la BD de producción:
      *  1. Crea respaldo verificado (si `requireBackup`).
-     *  2. Prueba TODAS las migraciones pendientes sobre una copia temporal (dry-run) + integrity_check.
-     *  3. Solo si el dry-run es 100 % válido, aplica transaccionalmente sobre `dbPath` + integrity_check.
+     *  2. Copia el respaldo a un directorio temporal aislado.
+     *  3. Ejecuta `<candidateServerBin> --migrate-only` sobre esa copia temporal.
+     *  4. Verifica `PRAGMA integrity_check` y lee las versiones en `_sqlx_migrations`.
      */
-    MigrationResult applyMigrations(const QString &dbPath,
-                                    const QString &migrationsDir,
-                                    const QString &backupDir,
-                                    bool backendRunning,
-                                    bool requireBackup = true,
-                                    int retentionCount = 7) const;
+    MigrationDryRunResult dryRunMigrationsWithCandidate(const QString &dbPath,
+                                                        const QString &candidateServerBin,
+                                                        const QString &backupDir,
+                                                        bool backendRunning,
+                                                        bool requireBackup = true,
+                                                        int retentionCount = 7,
+                                                        int timeoutMs = 30000) const;
 
     /**
-     * Restauración explícita y atómica de SQLite desde un respaldo verificado (separada del rollback
-     * de ejecutables; requiere backend detenido).
+     * Restauración explícita y atómica de SQLite desde un respaldo verificado.
+     * Rechaza la operación si `backendRunning == true` para evitar corrupción por inodos abiertos.
      */
     bool restoreFromBackup(const QString &backupPath,
                            const QString &targetDbPath,
                            const QString &expectedSha256 = {},
+                           bool backendRunning = false,
                            QString *errorOut = nullptr) const;
 
-    /** Consulta la lista de versiones de migración ya registradas en la BD. */
-    static QStringList listAppliedMigrations(const QString &dbPath, QString *errorOut = nullptr);
+    /** Consulta en modo solo lectura las versiones registradas en `_sqlx_migrations`. */
+    static QStringList listSqlxMigrations(const QString &dbPath, QString *errorOut = nullptr);
 
 private:
-    static bool runPendingMigrationsOnDb(const QString &dbPath,
-                                         const QStringList &sqlFiles,
-                                         QStringList *appliedOut,
-                                         QStringList *skippedOut,
-                                         QString *failedVersionOut,
-                                         QString *errorOut);
-
     RepLauncher::LogManager *m_logger = nullptr;
 };
 

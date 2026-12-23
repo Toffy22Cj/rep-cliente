@@ -1,0 +1,34 @@
+# Plan Maestro de Evolución de REP — Seguimiento
+
+Última actualización: 2026-12-23  
+Repositorios: `REP` (backend Rust) y `rep-cliente` (cliente Qt/QML, `rep-launcher`, `rep-updater`).
+
+## Estado de las fases
+
+| Fase | Nombre | Estado | Notas / Criterio |
+|---|---|---|---|
+| **0** | Auditoría y estabilización P0 | **COMPLETADA CON RIESGOS** | P0 cerrados y verificados en código/tests (`48/48` Rust + `11/11` CTest + staging). Validación Ubuntu/systemd real pendiente en Fase 7. |
+| **1** | Seguridad y endurecimiento P1 | **COMPLETADA CON RIESGOS** | Hardening en `REP` (JWT pinning, `CAMBIO_CONTRASENA_OBLIGATORIO` en mantenimiento) y `rep-cliente` (sincronización autoritativa `/perfil`, bloqueo `403`, anti-inyección en `GitManager`, fix `CMakeLists.txt`, `ldd` fail-closed, sanitización de descarga). Pendiente validación de permisos multiusuario en Ubuntu real. |
+| **2** | Integridad y confiabilidad de datos | **NO INICIADA** | Pendiente de autorización. |
+| **3** | Rendimiento y optimización (Celeron N4500) | **NO INICIADA** | Pendiente de autorización. |
+| **4** | Launcher (`rep-launcher-gui`) y `AdminWindow` | **NO INICIADA** | Pendiente de autorización. |
+| **5** | Experiencia de usuario y funcionalidades | **NO INICIADA** | Pendiente de autorización. |
+| **6** | Pruebas integrales y validación real | **NO INICIADA** | Pendiente de autorización. |
+| **7** | Instalación, despliegue y producción | **NO INICIADA** | Pendiente de autorización. |
+| **8** | Mantenimiento y evolución | **NO INICIADA** | Pendiente de autorización. |
+
+## Matriz de permisos por rol (Fase 1)
+
+| Recurso / Endpoint | Público | `ESTUDIANTE` | `PROFESOR` | `ADMIN` (clave provisional) | `ADMIN` (clave propia) | `rep-updater` (loopback token) |
+|---|---|---|---|---|---|---|
+| `/actuator/health`, `/api/public/*`, `/api/auth/login` | Sí | Sí | Sí | Sí | Sí | Sí |
+| `/api/perfil`, `/api/perfil/contrasena` | No | Sí | Sí | Sí | Sí | No |
+| `/api/estudiante/*`, `/api/actividades/*` (resolución) | No | Sí (propio) | No | No (`403`) | No | No |
+| `/api/profesor/*`, calificación y asistencia | No | No | Sí (asignaciones propias) | No (`403`) | No | No |
+| `/api/admin/*` (usuarios, cursos, materias, asignaciones, horarios, periodos, auditoría) | No | No (`403`) | No (`403`) | No (`403 CAMBIO_CONTRASENA_OBLIGATORIO`) | Sí | No |
+| `/api/admin/system/maintenance` | No (`401`) | No (`403`) | No (`403`) | No (`403 CAMBIO_CONTRASENA_OBLIGATORIO`) | Sí | Sí (solo `127.0.0.1`/`::1` + `X-Rep-Maintenance-Token`) |
+
+## Distinción de estado de verificación
+- **Implementado y compilado:** Fases 0 y 1 en `REP` y `rep-cliente`.
+- **Probado (automatizado):** Suites Rust (`cargo test --offline`, `cargo clippy --all-targets -- -D warnings`) y C++/Qt (`ctest`), más staging de `instalar-ubuntu.sh`.
+- **Validado en entorno real:** Pendiente (requiere Ubuntu 26.04.1 LTS real + Intel Celeron N4500).

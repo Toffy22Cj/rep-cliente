@@ -13,9 +13,52 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QProcess>
 #include <iostream>
 
 namespace {
+
+bool runCommandSync(const QString &program, const QStringList &args, int timeoutMs,
+                    QString *stdOutOut = nullptr, QString *errorOut = nullptr)
+{
+    QProcess p;
+    p.start(program, args);
+    if (!p.waitForStarted(5000)) {
+        if (errorOut)
+            *errorOut = QStringLiteral("No se pudo iniciar %1: %2").arg(program, p.errorString());
+        return false;
+    }
+    if (!p.waitForFinished(timeoutMs)) {
+        p.terminate();
+        if (!p.waitForFinished(2000))
+            p.kill();
+        if (errorOut)
+            *errorOut = QStringLiteral("Timeout ejecutando %1 %2").arg(program, args.join(QLatin1Char(' ')));
+        return false;
+    }
+    if (stdOutOut)
+        *stdOutOut = QString::fromUtf8(p.readAllStandardOutput()).trimmed();
+    if (p.exitStatus() != QProcess::NormalExit || p.exitCode() != 0) {
+        if (errorOut) {
+            *errorOut = QStringLiteral("%1 falló (código=%2): %3")
+                            .arg(program)
+                            .arg(p.exitCode())
+                            .arg(QString::fromUtf8(p.readAllStandardError()).trimmed());
+        }
+        return false;
+    }
+    return true;
+}
+
+bool isSystemdServiceActive()
+{
+    QString out;
+    return runCommandSync(QStringLiteral("/usr/bin/sudo"),
+                          {QStringLiteral("-n"), QStringLiteral("/usr/bin/systemctl"),
+                           QStringLiteral("is-active"), QStringLiteral("rep-server-launcher.service")},
+                          5000, &out)
+           && out.trimmed() == QLatin1String("active");
+}
 
 void printInfo(const RepUpdater::UpdateConfig &cfg)
 {
@@ -51,11 +94,15 @@ void printRecord(const RepUpdater::UpdateTransactionRecord &r)
     if (!r.validationSummary.isEmpty())
         std::cout << "  Validación: " << r.validationSummary.toStdString() << "\n";
     if (!r.backupPath.isEmpty())
-        std::cout << "  Backup    : " << r.backupPath.toStdString() << " (sha256=" << r.backupSha256.left(16).toStdString() << "...)\n";
+        std::cout << "  Backup    : " << r.backupPath.toStdString()
+                  << (r.backupSha256.isEmpty() ? "" : " (sha256=" + r.backupSha256.left(16).toStdString() + "...)") << "\n";
     if (!r.activatedReleaseId.isEmpty())
         std::cout << "  Release   : " << r.activatedReleaseId.toStdString() << "\n";
+    if (r.selfUpdateCompleted)
+        std::cout << "  SelfUpdate: completado\n";
     if (r.rollbackPerformed)
-        std::cout << "  Rollback  : restaurado " << r.restoredReleaseId.toStdString() << "\n";
+        std::cout << "  Rollback  : restaurado " << r.restoredReleaseId.toStdString()
+                  << (r.databaseRestoredOnRollback ? " (+ BD restaurada)" : "") << "\n";
     if (!r.failureReason.isEmpty())
         std::cout << "  Motivo    : " << r.failureReason.toStdString() << "\n";
 }
@@ -113,14 +160,25 @@ int main(int argc, char *argv[])
                                       QStringLiteral("Ruta del enlace simbólico current (por defecto <versions>/../current)."),
                                       QStringLiteral("ruta"));
     QCommandLineOption dbPathOpt(QStringLiteral("db"),
-                                 QStringLiteral("Ruta de rep.db para backup y migraciones."),
+                                 QStringLiteral("Ruta de rep.db para backup directo (en modo servidor se delega a rep-launcher)."),
                                  QStringLiteral("ruta"), QStringLiteral("/var/lib/rep/datos/rep.db"));
     QCommandLineOption backupDirOpt(QStringLiteral("backup-dir"),
                                     QStringLiteral("Directorio de backups SQLite."),
                                     QStringLiteral("dir"), QStringLiteral("/var/backups/rep"));
     QCommandLineOption healthUrlOpt(QStringLiteral("health-url"),
-                                    QStringLiteral("URL base HTTP para health check post-activación (p. ej. http://127.0.0.1:8080)."),
-                                    QStringLiteral("url"));
+                                    QStringLiteral("URL base HTTP para mantenimiento y health check (por defecto http://127.0.0.1:8080)."),
+                                    QStringLiteral("url"), QStringLiteral("http://127.0.0.1:8080"));
+    QCommandLineOption markerOpt(QStringLiteral("maintenance-marker"),
+                                 QStringLiteral("Ruta del marcador persistente de mantenimiento."),
+                                 QStringLiteral("ruta"), QStringLiteral("/run/rep/maintenance.json"));
+    QCommandLineOption tokenOpt(QStringLiteral("maintenance-token"),
+                                QStringLiteral("Ruta del token local efímero de mantenimiento."),
+                                QStringLiteral("ruta"), QStringLiteral("/run/rep/maintenance.token"));
+    QCommandLineOption drainTimeoutOpt(QStringLiteral("drain-timeout-ms"),
+                                       QStringLiteral("Tiempo máximo de espera para drenar peticiones activas (ms)."),
+                                       QStringLiteral("ms"), QStringLiteral("15000"));
+    QCommandLineOption noServiceCtrlOpt(QStringLiteral("no-service-control"),
+                                        QStringLiteral("No invocar systemd ni backup delegado vía sudo (pruebas o control manual)."));
     QCommandLineOption skipTestsOpt(QStringLiteral("skip-tests"),
                                     QStringLiteral("Omitir ejecución de pruebas durante build (solo mantenimiento)."));
     QCommandLineOption candidateOpt(QStringLiteral("candidate"),
@@ -140,12 +198,16 @@ int main(int argc, char *argv[])
     parser.addOption(dbPathOpt);
     parser.addOption(backupDirOpt);
     parser.addOption(healthUrlOpt);
+    parser.addOption(markerOpt);
+    parser.addOption(tokenOpt);
+    parser.addOption(drainTimeoutOpt);
+    parser.addOption(noServiceCtrlOpt);
     parser.addOption(skipTestsOpt);
     parser.addOption(candidateOpt);
     parser.addOption(targetBinOpt);
     parser.addOption(shaOpt);
     parser.addPositionalArgument(QStringLiteral("comando"),
-                                 QStringLiteral("check (defecto) | verify | prepare | apply | rollback | self-update | status | history | info"),
+                                 QStringLiteral("check (defecto) | verify | prepare | apply | rollback | self-update | maintenance-off | status | history | info"),
                                  QStringLiteral("[comando]"));
     parser.process(app);
 
@@ -182,7 +244,25 @@ int main(int argc, char *argv[])
         RepUpdater::UpdateTransactionRecord inter;
         if (mgr.hasInterruptedTransaction(&inter))
             std::cout << "[AVISO] Existe una transacción interrumpida sin finalizar:\n";
+        if (QFileInfo::exists(parser.value(markerOpt)))
+            std::cout << "[AVISO] Marcador de mantenimiento activo: " << parser.value(markerOpt).toStdString() << "\n";
         printRecord(mgr.readLastState());
+        return 0;
+    }
+
+    if (command == QLatin1String("maintenance-off")) {
+        RepUpdater::UpdateManager mgr(cfg, &logger);
+        QString detail;
+        const bool ok = mgr.exitMaintenanceRecovery(
+            parser.value(markerOpt),
+            QUrl(parser.value(healthUrlOpt)),
+            parser.value(tokenOpt),
+            &detail);
+        if (!ok) {
+            std::cerr << "Error desactivando mantenimiento: " << detail.toStdString() << "\n";
+            return 1;
+        }
+        std::cout << "Modo mantenimiento desactivado y marcador retirado.\n";
         return 0;
     }
 
@@ -209,10 +289,50 @@ int main(int argc, char *argv[])
         opts.currentLinkPath = currentLink;
         opts.sqliteDbPath = parser.value(dbPathOpt);
         opts.backupDir = parser.value(backupDirOpt);
-        if (parser.isSet(healthUrlOpt))
-            opts.healthCheckBaseUrl = QUrl(parser.value(healthUrlOpt));
         opts.runBackendTests = !parser.isSet(skipTestsOpt);
         opts.runClientTests = !parser.isSet(skipTestsOpt);
+        opts.drainTimeoutMs = qBound(500, parser.value(drainTimeoutOpt).toInt(), 120000);
+        opts.updaterTargetBinaryPath = QStringLiteral("/opt/rep/updater/rep-updater");
+
+        if (opts.activate) {
+            opts.healthCheckBaseUrl = QUrl(parser.value(healthUrlOpt));
+            opts.maintenanceMarkerPath = parser.value(markerOpt);
+            opts.maintenanceTokenPath = parser.value(tokenOpt);
+
+            const bool useSystemd = !parser.isSet(noServiceCtrlOpt) &&
+                                    QFileInfo::exists(QStringLiteral("/etc/rep/launcher.conf"));
+            if (useSystemd) {
+                opts.backendRunning = isSystemdServiceActive();
+                opts.backupCommandHook = [](QString *bakPathOut, QString *errOut) -> bool {
+                    QString out;
+                    const bool ok = runCommandSync(
+                        QStringLiteral("/usr/bin/sudo"),
+                        {QStringLiteral("-n"), QStringLiteral("-u"), QStringLiteral("rep"),
+                         QStringLiteral("/opt/rep/current/bin/rep-launcher"),
+                         QStringLiteral("--mode"), QStringLiteral("server"),
+                         QStringLiteral("--config"), QStringLiteral("/etc/rep/launcher.conf"),
+                         QStringLiteral("backup")},
+                        60000, &out, errOut);
+                    if (ok && bakPathOut)
+                        *bakPathOut = out;
+                    return ok;
+                };
+                opts.stopServiceHook = [](const QString &, QString *errOut) -> bool {
+                    return runCommandSync(
+                        QStringLiteral("/usr/bin/sudo"),
+                        {QStringLiteral("-n"), QStringLiteral("/usr/bin/systemctl"),
+                         QStringLiteral("stop"), QStringLiteral("rep-server-launcher.service")},
+                        30000, nullptr, errOut);
+                };
+                opts.startServiceHook = [](const QString &, QString *errOut) -> bool {
+                    return runCommandSync(
+                        QStringLiteral("/usr/bin/sudo"),
+                        {QStringLiteral("-n"), QStringLiteral("/usr/bin/systemctl"),
+                         QStringLiteral("start"), QStringLiteral("rep-server-launcher.service")},
+                        30000, nullptr, errOut);
+                };
+            }
+        }
 
         const auto rec = mgr.runUpdate(opts);
         printRecord(rec);
@@ -224,8 +344,21 @@ int main(int argc, char *argv[])
 
     if (command == QLatin1String("rollback")) {
         RepUpdater::UpdateManager mgr(cfg, &logger);
-        const QUrl hUrl = parser.isSet(healthUrlOpt) ? QUrl(parser.value(healthUrlOpt)) : QUrl();
-        const auto rec = mgr.performManualRollback(currentLink, {}, hUrl);
+        const QUrl hUrl(parser.value(healthUrlOpt));
+        const bool useSystemd = !parser.isSet(noServiceCtrlOpt) &&
+                                QFileInfo::exists(QStringLiteral("/etc/rep/launcher.conf"));
+        std::function<bool(const QString &, QString *)> restartHook;
+        if (useSystemd) {
+            restartHook = [](const QString &, QString *errOut) -> bool {
+                return runCommandSync(
+                    QStringLiteral("/usr/bin/sudo"),
+                    {QStringLiteral("-n"), QStringLiteral("/usr/bin/systemctl"),
+                     QStringLiteral("restart"), QStringLiteral("rep-server-launcher.service")},
+                    30000, nullptr, errOut);
+            };
+        }
+        const auto rec = mgr.performManualRollback(
+            currentLink, restartHook, hUrl, parser.value(markerOpt), parser.value(tokenOpt));
         printRecord(rec);
         return rec.rollbackPerformed ? 0 : 1;
     }
@@ -249,7 +382,7 @@ int main(int argc, char *argv[])
 
     if (command != QLatin1String("check") && command != QLatin1String("verify")) {
         std::cerr << "Error: comando desconocido '" << command.toStdString()
-                  << "'. Use: check, verify, prepare, apply, rollback, status, history o info.\n";
+                  << "'. Use: check, verify, prepare, apply, rollback, self-update, maintenance-off, status, history o info.\n";
         return 2;
     }
 

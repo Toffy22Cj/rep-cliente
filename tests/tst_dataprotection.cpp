@@ -4,22 +4,30 @@
 
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QTemporaryDir>
 #include <sqlite3.h>
+
+#ifdef Q_OS_UNIX
+#include <sys/stat.h>
+#endif
 
 using namespace RepUpdater;
 
 namespace {
 
-bool writeSql(const QString &path, const QByteArray &sql)
+QString writeExecScript(const QString &path, const QByteArray &body)
 {
     QDir().mkpath(QFileInfo(path).absolutePath());
     QFile f(path);
-    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate))
-        return false;
-    const bool ok = (f.write(sql) == sql.size());
-    f.close();
-    return ok;
+    if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        f.write(body);
+        f.close();
+    }
+#ifdef Q_OS_UNIX
+    ::chmod(QFile::encodeName(path).constData(), 0755);
+#endif
+    return path;
 }
 
 int queryCount(const QString &dbPath, const char *sql)
@@ -44,7 +52,7 @@ class TestDataProtection : public QObject
     Q_OBJECT
 
 private slots:
-    void backupOnlineMigracionExitosaIdempotenciaFallidaYRestauracion()
+    void backupOnlineDryRunSqlxYRestauracionProtegida()
     {
         QTemporaryDir tmp;
         QVERIFY(tmp.isValid());
@@ -53,14 +61,23 @@ private slots:
         const QString dbPath = root.filePath(QStringLiteral("datos/rep.db"));
         const QString bakDir = root.filePath(QStringLiteral("backups"));
         const QString stateDir = root.filePath(QStringLiteral("state"));
-        const QString migDir = root.filePath(QStringLiteral("migrations"));
         QDir().mkpath(QFileInfo(dbPath).absolutePath());
 
-        // 1. Crear BD inicial en modo WAL con datos escolares
+        // 1. Crear BD inicial en modo WAL con esquema compatible con _sqlx_migrations
         sqlite3 *liveDb = nullptr;
         QCOMPARE(sqlite3_open(QFile::encodeName(dbPath).constData(), &liveDb), SQLITE_OK);
-        QCOMPARE(sqlite3_exec(liveDb, "PRAGMA journal_mode=WAL; CREATE TABLE estudiantes(id INTEGER PRIMARY KEY, nombre TEXT);"
-                                      "INSERT INTO estudiantes(nombre) VALUES ('Laura'), ('Mateo');", nullptr, nullptr, nullptr), SQLITE_OK);
+        QCOMPARE(sqlite3_exec(
+                     liveDb,
+                     "PRAGMA journal_mode=WAL;"
+                     "CREATE TABLE _sqlx_migrations(version BIGINT PRIMARY KEY, description TEXT NOT NULL, "
+                     "installed_on TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, success BOOLEAN NOT NULL, "
+                     "checksum BLOB NOT NULL, execution_time BIGINT NOT NULL);"
+                     "INSERT INTO _sqlx_migrations(version, description, success, checksum, execution_time) "
+                     "VALUES (1, 'init', 1, X'0102', 0);"
+                     "CREATE TABLE estudiantes(id INTEGER PRIMARY KEY, nombre TEXT);"
+                     "INSERT INTO estudiantes(nombre) VALUES ('Laura'), ('Mateo');",
+                     nullptr, nullptr, nullptr),
+                 SQLITE_OK);
 
         DataProtectionManager dpm;
 
@@ -72,41 +89,57 @@ private slots:
         QVERIFY(QFileInfo::exists(QDir(stateDir).filePath(QStringLiteral("last-backup.json"))));
         sqlite3_close(liveDb);
 
-        // 3. Migración versionada exitosa (con backup previo + dry-run sobre copia)
-        QVERIFY(writeSql(QDir(migDir).filePath(QStringLiteral("0001_add_notas.sql")),
-                         "CREATE TABLE notas_extra(id INTEGER PRIMARY KEY, valor REAL NOT NULL);"
-                         "INSERT INTO notas_extra(valor) VALUES (4.8);"));
-        const MigrationResult m1 = dpm.applyMigrations(dbPath, migDir, bakDir, false, true, 5);
-        QVERIFY2(m1.ok, qPrintable(m1.errorMessage));
-        QCOMPARE(m1.dryRunPassed, true);
-        QCOMPARE(m1.backupCreated, true);
-        QCOMPARE(m1.appliedVersions, QStringList{QStringLiteral("0001_add_notas.sql")});
-        QCOMPARE(queryCount(dbPath, "SELECT COUNT(*) FROM notas_extra;"), 1);
-        QCOMPARE(queryCount(dbPath, "SELECT COUNT(*) FROM estudiantes;"), 2);
+        QCOMPARE(DataProtectionManager::listSqlxMigrations(dbPath), QStringList{QStringLiteral("1_init")});
 
-        // 4. Idempotencia: re-ejecutar no vuelve a aplicar 0001
-        const MigrationResult m1Repeat = dpm.applyMigrations(dbPath, migDir, bakDir, false, false, 5);
-        QVERIFY(m1Repeat.ok);
-        QVERIFY(m1Repeat.appliedVersions.isEmpty());
-        QCOMPARE(m1Repeat.skippedVersions, QStringList{QStringLiteral("0001_add_notas.sql")});
+        // 3. Dry-run SQLx exitoso con binario candidato (`--migrate-only`) sobre copia aislada
+        const QString okCandidate = writeExecScript(
+            root.filePath(QStringLiteral("bin/rep-server-ok")),
+            "#!/usr/bin/env bash\n"
+            "set -euo pipefail\n"
+            "if [[ \"${1:-}\" != \"--migrate-only\" ]]; then exit 2; fi\n"
+            "db=\"${DATABASE_URL#sqlite://}\"\n"
+            "db=\"${db%%\\?*}\"\n"
+            "sqlite3 \"$db\" \"INSERT INTO _sqlx_migrations(version, description, success, checksum, execution_time) VALUES (2, 'add_notas', 1, X'0304', 1); CREATE TABLE notas_extra(id INT);\"\n"
+            "exit 0\n");
 
-        // 5. Migración fallida (SQL inválido): falla en dry-run y deja la BD de producción intacta
-        QVERIFY(writeSql(QDir(migDir).filePath(QStringLiteral("0002_bad.sql")),
-                         "ALTER TABLE estudiantes ADD COLUMN grado INT; ESTO_ES_SQL_INVALIDO;"));
-        const MigrationResult mBad = dpm.applyMigrations(dbPath, migDir, bakDir, false, true, 5);
-        QCOMPARE(mBad.ok, false);
-        QCOMPARE(mBad.dryRunPassed, false);
-        QCOMPARE(mBad.failedVersion, QStringLiteral("0002_bad.sql"));
-        QCOMPARE(DataProtectionManager::listAppliedMigrations(dbPath), QStringList{QStringLiteral("0001_add_notas.sql")});
-        QCOMPARE(queryCount(dbPath, "SELECT COUNT(*) FROM estudiantes;"), 2);
-
-        // 6. Restauración explícita desde el respaldo previo a migraciones (verificando SHA-256)
-        QString restoreErr;
-        QVERIFY(!dpm.restoreFromBackup(hotRec.backupPath, dbPath, QStringLiteral("0000_sha_invalido"), &restoreErr));
-        QVERIFY2(dpm.restoreFromBackup(hotRec.backupPath, dbPath, hotRec.sha256, &restoreErr), qPrintable(restoreErr));
-        QCOMPARE(queryCount(dbPath, "SELECT COUNT(*) FROM estudiantes;"), 2);
-        // Tras restaurar el backup previo a la migración 0001, notas_extra ya no existe (rollback de BD explícito)
+        const MigrationDryRunResult dryOk = dpm.dryRunMigrationsWithCandidate(
+            dbPath, okCandidate, bakDir, false, true, 5);
+        QVERIFY2(dryOk.ok, qPrintable(dryOk.errorMessage));
+        QCOMPARE(dryOk.dryRunPassed, true);
+        QCOMPARE(dryOk.backupCreated, true);
+        QCOMPARE(dryOk.beforeSqlxVersions, QStringList{QStringLiteral("1_init")});
+        QCOMPARE(dryOk.afterSqlxVersions,
+                 (QStringList{QStringLiteral("1_init"), QStringLiteral("2_add_notas")}));
+        // La BD de producción NO fue tocada durante el dry-run
+        QCOMPARE(DataProtectionManager::listSqlxMigrations(dbPath), QStringList{QStringLiteral("1_init")});
         QCOMPARE(queryCount(dbPath, "SELECT COUNT(*) FROM notas_extra;"), -1);
+
+        // 4. Dry-run SQLx fallido con candidato roto: falla y mantiene producción intacta
+        const QString badCandidate = writeExecScript(
+            root.filePath(QStringLiteral("bin/rep-server-bad")),
+            "#!/usr/bin/env bash\necho 'SQLx migration checksum mismatch' >&2\nexit 1\n");
+
+        const MigrationDryRunResult dryBad = dpm.dryRunMigrationsWithCandidate(
+            dbPath, badCandidate, bakDir, false, true, 5);
+        QCOMPARE(dryBad.ok, false);
+        QCOMPARE(dryBad.dryRunPassed, false);
+        QCOMPARE(queryCount(dbPath, "SELECT COUNT(*) FROM estudiantes;"), 2);
+
+        // 5. Restauración rechazada si backendRunning=true o SHA-256 inválido; exitosa con backend detenido
+        QString restoreErr;
+        QVERIFY(!dpm.restoreFromBackup(hotRec.backupPath, dbPath, hotRec.sha256, /*backendRunning=*/true, &restoreErr));
+        QVERIFY(!dpm.restoreFromBackup(hotRec.backupPath, dbPath, QStringLiteral("0000_sha_invalido"), false, &restoreErr));
+
+        // Alterar BD real y comprobar restauración atómica desde respaldo verificado
+        sqlite3 *mutDb = nullptr;
+        QCOMPARE(sqlite3_open(QFile::encodeName(dbPath).constData(), &mutDb), SQLITE_OK);
+        QCOMPARE(sqlite3_exec(mutDb, "DELETE FROM estudiantes;", nullptr, nullptr, nullptr), SQLITE_OK);
+        sqlite3_close(mutDb);
+        QCOMPARE(queryCount(dbPath, "SELECT COUNT(*) FROM estudiantes;"), 0);
+
+        QVERIFY2(dpm.restoreFromBackup(hotRec.backupPath, dbPath, hotRec.sha256, /*backendRunning=*/false, &restoreErr),
+                 qPrintable(restoreErr));
+        QCOMPARE(queryCount(dbPath, "SELECT COUNT(*) FROM estudiantes;"), 2);
     }
 };
 

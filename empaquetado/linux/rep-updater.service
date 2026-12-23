@@ -10,8 +10,8 @@ User=rep-updater
 Group=rep-updater
 WorkingDirectory=/opt/rep/staging
 
-# Por seguridad, la ejecución programada prepara y valida sin activar automáticamente
-# salvo que un administrador autorice la ventana de mantenimiento (apply).
+# Por seguridad, la ejecución programada prepara y valida en staging/versions sin activar
+# automáticamente. La activación (apply) se ejecuta en ventana de mantenimiento autorizada.
 ExecStart=/opt/rep/updater/rep-updater --config /etc/rep/update.conf prepare
 
 # Endurecimiento y límites de recursos para Intel Celeron N4500 (2 núcleos, 8 GB RAM)
@@ -30,4 +30,4 @@ Nice=15
 IOSchedulingClass=idle
 MemoryHigh=1G
 MemoryMax=2G
-ReadWritePaths=/opt/rep/source /opt/rep/staging /opt/rep/versions /var/lib/rep/update-state /var/log/rep/updater
+ReadWritePaths=/opt/rep/source /opt/rep/staging /opt/rep/versions /var/lib/rep-updater /var/log/rep-updater

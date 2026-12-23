@@ -30,7 +30,6 @@ bool ChangeAnalyzer::isDocumentationPath(const QString &relPath)
         return true;
     }
     if (p.endsWith(QStringLiteral(".md"), Qt::CaseInsensitive) ||
-        p.endsWith(QStringLiteral(".txt"), Qt::CaseInsensitive) ||
         p == QLatin1String("LICENSE") ||
         p == QLatin1String(".gitignore")) {
         return true;
@@ -50,6 +49,16 @@ bool ChangeAnalyzer::isMobilePath(const QString &relPath)
 
 void ChangeAnalyzer::classifyBackendPath(const QString &relPath, ChangeImpact &impact)
 {
+    if (relPath == QLatin1String("CMakeLists.txt")) {
+        // El CMake raíz controla appRep, rep-launcher y rep-updater (evaluar ANTES de docs)
+        impact.rebuildDesktopClient = true;
+        impact.selfUpdateLauncher = true;
+        impact.selfUpdateUpdater = true;
+        impact.desktopFiles.append(relPath);
+        impact.launcherFiles.append(relPath);
+        impact.updaterFiles.append(relPath);
+        return;
+    }
     if (isDocumentationPath(relPath)) {
         impact.ignoredDocFiles.append(relPath);
         return;
@@ -93,6 +102,16 @@ void ChangeAnalyzer::classifyClientPath(const QString &relPath, ChangeImpact &im
         impact.ignoredMobileFiles.append(relPath);
         return;
     }
+    if (relPath == QLatin1String("CMakeLists.txt")) {
+        // El CMake raíz controla appRep, rep-launcher y rep-updater (evaluar ANTES de docs)
+        impact.rebuildDesktopClient = true;
+        impact.selfUpdateLauncher = true;
+        impact.selfUpdateUpdater = true;
+        impact.desktopFiles.append(relPath);
+        impact.launcherFiles.append(relPath);
+        impact.updaterFiles.append(relPath);
+        return;
+    }
     if (isDocumentationPath(relPath)) {
         impact.ignoredDocFiles.append(relPath);
         return;
@@ -116,16 +135,6 @@ void ChangeAnalyzer::classifyClientPath(const QString &relPath, ChangeImpact &im
             relPath.contains(QLatin1String("ConfigManager"))) {
             impact.selfUpdateUpdater = true;
         }
-        return;
-    }
-    if (relPath == QLatin1String("CMakeLists.txt")) {
-        // El CMake raíz controla appRep, rep-launcher y rep-updater
-        impact.rebuildDesktopClient = true;
-        impact.selfUpdateLauncher = true;
-        impact.selfUpdateUpdater = true;
-        impact.desktopFiles.append(relPath);
-        impact.launcherFiles.append(relPath);
-        impact.updaterFiles.append(relPath);
         return;
     }
     if (relPath.startsWith(QStringLiteral("api/")) ||

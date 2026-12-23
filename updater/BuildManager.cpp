@@ -79,8 +79,11 @@ bool BuildManager::checkDynamicLibraries(const QString &binaryPath, QString *mis
 
     QProcess p;
     p.start(lddPath, {binaryPath});
-    if (!p.waitForStarted(3000) || !p.waitForFinished(10000))
-        return true;
+    if (!p.waitForStarted(3000) || !p.waitForFinished(10000)) {
+        if (missingOut)
+            *missingOut = QStringLiteral("No se pudo ejecutar o expiró ldd sobre %1").arg(binaryPath);
+        return false;
+    }
 
     // Binarios estáticos o scripts devuelven "not a dynamic executable": válido
     const QString out = QString::fromUtf8(p.readAllStandardOutput()) + QString::fromUtf8(p.readAllStandardError());

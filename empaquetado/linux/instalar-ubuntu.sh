@@ -3,19 +3,24 @@ set -euo pipefail
 
 # Instalador / actualizador estándar de REP para Ubuntu Desktop y Ubuntu Server (headless).
 #
-# Propiedad y permisos aplicados:
-#   - /opt/rep               -> root:root (0755 binarios/directorios, 0644 docs/iconos)
-#   - /etc/rep               -> root:rep  (0750 dir, 0640 launcher.conf; servicio solo lectura)
-#   - /var/lib/rep           -> rep:rep   (0700)
-#   - /var/log/rep           -> rep:rep   (0700)
-#   - /var/backups/rep       -> rep:rep   (0700)
-#   - /run/rep               -> rep:rep   (0700)
+# Modelo de releases inmutables y matriz de permisos (sin root permanente ni 777):
+#   - /opt/rep                     -> root:rep-updater       (0775, intercambio atómico de symlink current)
+#   - /opt/rep/current             -> rep-updater:rep-updater (symlink -> versions/<release-id>)
+#   - /opt/rep/versions            -> rep-updater:rep        (0755, releases inmutables con manifest.json)
+#   - /opt/rep/updater             -> root:root              (0755, binario rep-updater)
+#   - /opt/rep/source, staging     -> rep-updater:rep-updater (0700)
+#   - /etc/rep                     -> root:root              (0755)
+#   - /etc/rep/launcher.conf       -> root:rep               (0640)
+#   - /etc/rep/update.conf         -> root:root              (0644, sin secretos; legible por rep y rep-updater)
+#   - /var/lib/rep{,/datos,/uploads}, /var/backups/rep, /var/log/rep -> rep:rep (0700)
+#   - /run/rep                     -> rep:rep-updater        (0770, coordinación de mantenimiento)
+#   - /var/lib/rep-updater, /var/log/rep-updater -> rep-updater:rep-updater (0700)
 #
 # Uso:
 #   Ubuntu Server (headless, sin GUI):
-#     sudo ./instalar-ubuntu.sh --mode server --launcher ./rep-launcher --server ./rep-server --static ./static
+#     sudo ./instalar-ubuntu.sh --mode server --launcher ./rep-launcher --server ./rep-server --static ./static [--updater ./rep-updater]
 #   Ubuntu Desktop (o servidor con GUI):
-#     sudo ./instalar-ubuntu.sh --mode desktop --launcher ./rep-launcher --client ./appRep --server ./rep-server --static ./static
+#     sudo ./instalar-ubuntu.sh --mode desktop --launcher ./rep-launcher --client ./appRep --server ./rep-server --static ./static [--updater ./rep-updater]
 
 LAUNCHER_BIN=""
 CLIENT_BIN=""
@@ -56,7 +61,6 @@ if [[ -z "$STAGING_ROOT" && $EUID -ne 0 ]]; then
   exit 1
 fi
 
-# En modo desktop --client es obligatorio; en modo server (headless) es opcional (M-1)
 if [[ "$INSTALL_MODE" == "desktop" && -z "$CLIENT_BIN" ]]; then
   echo "Error: --client <ruta/appRep> es obligatorio en --mode desktop." >&2
   exit 1
@@ -81,7 +85,6 @@ if [[ -z "$STATIC_DIR" || ! -f "$STATIC_DIR/admin/index.html" ]]; then
   exit 1
 fi
 
-# Comprobación previa de dependencias dinámicas (Qt6 Core, Qt6 Network, SQLite3; GUI solo si --client)
 check_binary_deps() {
   local bin="$1"
   local label="$2"
@@ -98,18 +101,11 @@ check_binary_deps() {
     echo "Error: faltan librerías dinámicas requeridas por ${label} (${bin}):" >&2
     echo "$missing" >&2
     if [[ "$is_gui" == "1" ]]; then
-      echo "Instale en Ubuntu los paquetes del cliente gráfico: sudo apt update && sudo apt install -y libqt6core6 libqt6network6 libqt6gui6 libqt6qml6 libqt6quick6 libqt6quickcontrols2-6 libqt6keychain1 libsqlite3-0" >&2
+      echo "Instale en Ubuntu los paquetes del cliente gráfico: sudo apt update && sudo apt install -y libqt6core6t64 libqt6network6t64 libqt6gui6t64 libqt6qml6 libqt6quick6 libqt6quickcontrols2-6 libqt6keychain1 libsqlite3-0" >&2
     else
-      echo "Instale en Ubuntu (Server/Desktop) los paquetes base: sudo apt update && sudo apt install -y libqt6core6 libqt6network6 libsqlite3-0 (en Ubuntu 24.04+: libqt6core6t64 libqt6network6t64 libsqlite3-0)" >&2
+      echo "Instale en Ubuntu (Server/Desktop) los paquetes base: sudo apt update && sudo apt install -y libqt6core6t64 libqt6network6t64 libsqlite3-0" >&2
     fi
     return 1
-  fi
-  if [[ "$label" == "rep-launcher" ]]; then
-    for lib in "libQt6Core.so" "libQt6Network.so" "libsqlite3.so"; do
-      if ! echo "$ldd_out" | grep -qF "$lib"; then
-        echo "Aviso: ${label} no reportó enlace dinámico con ${lib} (puede estar enlazado estáticamente)." >&2
-      fi
-    done
   fi
   return 0
 }
@@ -128,7 +124,6 @@ IS_STAGED=0
 [[ -n "$ROOT" ]] && IS_STAGED=1
 SERVICE_ACTIVE=0
 
-# Resolver documentación docs/LAUNCHER.md (M-2)
 if [[ -z "$DOC_FILE" ]]; then
   for cand in \
     "$SCRIPT_DIR/../../docs/LAUNCHER.md" \
@@ -146,7 +141,7 @@ if [[ "$IS_STAGED" == "0" ]]; then
   if ! id -u rep >/dev/null 2>&1; then
     useradd --system --home-dir /var/lib/rep --shell /usr/sbin/nologin --comment "REP Backend Service" rep
   fi
-  if [[ -n "$UPDATER_BIN" ]] && ! id -u rep-updater >/dev/null 2>&1; then
+  if ! id -u rep-updater >/dev/null 2>&1; then
     useradd --system --home-dir /opt/rep/staging --shell /usr/sbin/nologin --comment "REP Update Builder" rep-updater
   fi
 
@@ -154,20 +149,24 @@ if [[ "$IS_STAGED" == "0" ]]; then
   if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet rep-server-launcher.service 2>/dev/null; then
     SERVICE_ACTIVE=1
     echo "[1/6] Servicio activo detectado: generando respaldo SQLite previo a actualización..."
-    if [[ -x /opt/rep/bin/rep-launcher && -f /var/lib/rep/datos/rep.db ]]; then
-      sudo -u rep /opt/rep/bin/rep-launcher --mode server --config /etc/rep/launcher.conf backup
+    ACTIVE_LAUNCHER="/opt/rep/current/bin/rep-launcher"
+    [[ ! -x "$ACTIVE_LAUNCHER" && -x /opt/rep/bin/rep-launcher ]] && ACTIVE_LAUNCHER="/opt/rep/bin/rep-launcher"
+    if [[ -x "$ACTIVE_LAUNCHER" && -f /var/lib/rep/datos/rep.db ]]; then
+      sudo -u rep "$ACTIVE_LAUNCHER" --mode server --config /etc/rep/launcher.conf backup
     fi
     echo "[2/6] Deteniendo rep-server-launcher.service ordenadamente (WAL checkpoint)..."
     systemctl stop rep-server-launcher.service
   fi
 fi
 
-# 3. Estructura de directorios FHS con permisos y propietarios estrictos
+# 3. Estructura de directorios FHS y releases con permisos estrictos
 echo "[3/6] Creando estructura FHS y permisos en '${ROOT:-/}'..."
+install -d -m 0775 "${ROOT}/opt/rep"
 install -d -m 0755 \
-  "${ROOT}/opt/rep/bin" \
-  "${ROOT}/opt/rep/share/rep-server" \
+  "${ROOT}/opt/rep/versions" \
+  "${ROOT}/opt/rep/updater" \
   "${ROOT}/opt/rep/share/doc/rep" \
+  "${ROOT}/etc/rep" \
   "${ROOT}/etc/systemd/system" \
   "${ROOT}/usr/lib/tmpfiles.d" \
   "${ROOT}/usr/local/bin"
@@ -177,46 +176,92 @@ if [[ -n "$CLIENT_BIN" ]]; then
 fi
 
 if [[ "$IS_STAGED" == "0" ]]; then
-  # /opt/rep: root:root | /etc/rep: root:rep (0750, solo lectura para servicio)
-  chown -R root:root /opt/rep
-  install -d -m 0750 -o root -g rep /etc/rep
-  # Datos, backups, logs y runtime: rep:rep (0700)
-  install -d -m 0700 -o rep -g rep /var/lib/rep /var/lib/rep/datos /var/lib/rep/uploads /var/backups/rep /var/log/rep /run/rep
+  chown root:rep-updater /opt/rep
+  chmod 0775 /opt/rep
+  chown rep-updater:rep /opt/rep/versions
+  chmod 0755 /opt/rep/versions
+  chown root:root /opt/rep/updater /opt/rep/share /opt/rep/share/doc /opt/rep/share/doc/rep /etc/rep
+  chmod 0755 /opt/rep/updater /etc/rep
+  install -d -m 0700 -o rep-updater -g rep-updater /opt/rep/staging /opt/rep/source /var/lib/rep-updater /var/log/rep-updater
+  install -d -m 0700 -o rep -g rep /var/lib/rep /var/lib/rep/datos /var/lib/rep/uploads /var/backups/rep /var/log/rep
+  install -d -m 0770 -o rep -g rep-updater /run/rep
 else
-  install -d -m 0750 "${ROOT}/etc/rep"
-  install -d -m 0700 "${ROOT}/var/lib/rep" "${ROOT}/var/lib/rep/datos" "${ROOT}/var/lib/rep/uploads" "${ROOT}/var/backups/rep" "${ROOT}/var/log/rep" "${ROOT}/run/rep"
+  install -d -m 0700 "${ROOT}/opt/rep/staging" "${ROOT}/opt/rep/source" "${ROOT}/var/lib/rep-updater" "${ROOT}/var/log/rep-updater"
+  install -d -m 0700 "${ROOT}/var/lib/rep" "${ROOT}/var/lib/rep/datos" "${ROOT}/var/lib/rep/uploads" "${ROOT}/var/backups/rep" "${ROOT}/var/log/rep"
+  install -d -m 0770 "${ROOT}/run/rep"
 fi
 
-# 4. Instalación atómica de binarios, recursos estáticos y documentación (conservando .prev para rollback)
-echo "[4/6] Instalando binarios en ${ROOT}/opt/rep/bin y estáticos en ${ROOT}/opt/rep/share/rep-server/static..."
+# 4. Crear release inmutable en /opt/rep/versions/<release-id> y activar /opt/rep/current atómicamente
+PREV_RELEASE_ID=""
+if [[ -L "${ROOT}/opt/rep/current" ]]; then
+  PREV_TARGET="$(readlink "${ROOT}/opt/rep/current" || true)"
+  PREV_RELEASE_ID="$(basename "$PREV_TARGET")"
+fi
+
+if [[ ! -d "${ROOT}/opt/rep/versions/release-initial" ]]; then
+  RELEASE_ID="release-initial"
+else
+  RELEASE_ID="release-install-$(date -u +%Y%m%d-%H%M%S)"
+fi
+
+RELEASE_DIR="${ROOT}/opt/rep/versions/${RELEASE_ID}"
+RELEASE_BIN_DIR="${RELEASE_DIR}/bin"
+RELEASE_STATIC_DIR="${RELEASE_DIR}/share/rep-server/static"
+
+echo "[4/6] Creando release inmutable ${RELEASE_ID} y activando ${ROOT}/opt/rep/current..."
+install -d -m 0755 "$RELEASE_BIN_DIR" "${RELEASE_DIR}/share/rep-server"
+
 BIN_PAIRS=("rep-launcher:${LAUNCHER_BIN}" "rep-server:${SERVER_BIN}")
 if [[ -n "$CLIENT_BIN" ]]; then
   BIN_PAIRS+=("appRep:${CLIENT_BIN}")
 fi
 
+ARTIFACTS_JSON=""
 for pair in "${BIN_PAIRS[@]}"; do
   name="${pair%%:*}"
   src="${pair#*:}"
-  dst="${ROOT}/opt/rep/bin/${name}"
-  if [[ -f "$dst" ]]; then
-    cp -f "$dst" "${dst}.prev"
+  dst="${RELEASE_BIN_DIR}/${name}"
+  install -m 0755 "$src" "$dst"
+  sha="$(sha256sum "$dst" | awk '{print $1}')"
+  if [[ -n "$ARTIFACTS_JSON" ]]; then
+    ARTIFACTS_JSON="${ARTIFACTS_JSON},\n"
   fi
-  install -m 0755 "$src" "${dst}.new"
-  mv -f "${dst}.new" "$dst"
-  [[ "$IS_STAGED" == "0" ]] && chown root:root "$dst"
+  ARTIFACTS_JSON="${ARTIFACTS_JSON}    \"${name}\": \"${sha}\""
 done
 
-rm -rf "${ROOT}/opt/rep/share/rep-server/static.new"
-cp -a "$STATIC_DIR" "${ROOT}/opt/rep/share/rep-server/static.new"
-rm -rf "${ROOT}/opt/rep/share/rep-server/static.prev"
-if [[ -d "${ROOT}/opt/rep/share/rep-server/static" ]]; then
-  mv "${ROOT}/opt/rep/share/rep-server/static" "${ROOT}/opt/rep/share/rep-server/static.prev"
-fi
-mv "${ROOT}/opt/rep/share/rep-server/static.new" "${ROOT}/opt/rep/share/rep-server/static"
-chmod -R a+rX,go-w "${ROOT}/opt/rep/share/rep-server/static"
-[[ "$IS_STAGED" == "0" ]] && chown -R root:root "${ROOT}/opt/rep/share/rep-server/static"
+cp -a "$STATIC_DIR" "$RELEASE_STATIC_DIR"
+chmod -R a+rX,go-w "$RELEASE_STATIC_DIR"
 
-# Documentación LAUNCHER.md referenciada por rep-server-launcher.service (M-2)
+CREATED_UTC="$(date -u +%Y-%m-%dT%H:%M:%S.000Z)"
+cat > "${RELEASE_DIR}/manifest.json" <<EOF
+{
+  "releaseId": "${RELEASE_ID}",
+  "transactionId": "installer-${RELEASE_ID}",
+  "createdAtUtc": "${CREATED_UTC}",
+  "previousReleaseId": "${PREV_RELEASE_ID}",
+  "hasStatic": true,
+  "commits": {},
+  "artifacts": {
+$(printf "%b" "$ARTIFACTS_JSON")
+  }
+}
+EOF
+chmod 0644 "${RELEASE_DIR}/manifest.json"
+
+if [[ "$IS_STAGED" == "0" ]]; then
+  chown -R rep-updater:rep "$RELEASE_DIR"
+fi
+
+# Activación atómica del enlace simbólico /opt/rep/current -> versions/<RELEASE_ID>
+TMP_LINK="${ROOT}/opt/rep/.current.tmp.$$"
+rm -f "$TMP_LINK"
+ln -s "versions/${RELEASE_ID}" "$TMP_LINK"
+if [[ "$IS_STAGED" == "0" ]]; then
+  chown -h rep-updater:rep-updater "$TMP_LINK"
+fi
+mv -Tf "$TMP_LINK" "${ROOT}/opt/rep/current"
+
+# Documentación e ícono
 if [[ -n "$DOC_FILE" && -f "$DOC_FILE" ]]; then
   install -m 0644 "$DOC_FILE" "${ROOT}/opt/rep/share/doc/rep/LAUNCHER.md"
   [[ "$IS_STAGED" == "0" ]] && chown root:root "${ROOT}/opt/rep/share/doc/rep/LAUNCHER.md"
@@ -232,7 +277,7 @@ if [[ -n "$CLIENT_BIN" ]]; then
   fi
 fi
 
-# 5. Configuración inicial (root:rep 0640), unidad systemd, tmpfiles.d y .desktop solo si hay cliente
+# 5. Configuración inicial (apuntando exclusivamente a /opt/rep/current), systemd y tmpfiles.d
 echo "[5/6] Configurando ${ROOT}/etc/rep/launcher.conf, unidad systemd y tmpfiles.d..."
 if [[ ! -f "${ROOT}/etc/rep/launcher.conf" ]]; then
   {
@@ -243,11 +288,11 @@ if [[ ! -f "${ROOT}/etc/rep/launcher.conf" ]]; then
     echo "discovery=true"
     echo "mdns=true"
     echo "hotspot=true"
-    echo "backend_bin=/opt/rep/bin/rep-server"
+    echo "backend_bin=/opt/rep/current/bin/rep-server"
     if [[ -n "$CLIENT_BIN" ]]; then
-      echo "client_bin=/opt/rep/bin/appRep"
+      echo "client_bin=/opt/rep/current/bin/appRep"
     fi
-    echo "static_dir=/opt/rep/share/rep-server/static"
+    echo "static_dir=/opt/rep/current/share/rep-server/static"
     echo "data_dir=/var/lib/rep"
     echo "backup_dir=/var/backups/rep"
     echo "log_dir=/var/log/rep"
@@ -259,19 +304,19 @@ if [[ ! -f "${ROOT}/etc/rep/launcher.conf" ]]; then
 fi
 
 if [[ -n "$UPDATER_BIN" ]]; then
-  install -d -m 0755 "${ROOT}/opt/rep/updater" "${ROOT}/opt/rep/versions" "${ROOT}/opt/rep/source" "${ROOT}/opt/rep/staging"
-  install -m 0755 "$UPDATER_BIN" "${ROOT}/opt/rep/updater/rep-updater"
+  UPDATER_DST="${ROOT}/opt/rep/updater/rep-updater"
+  if [[ -f "$UPDATER_DST" ]]; then
+    cp -f "$UPDATER_DST" "${UPDATER_DST}.prev"
+  fi
+  install -m 0755 "$UPDATER_BIN" "${UPDATER_DST}.new"
+  mv -f "${UPDATER_DST}.new" "$UPDATER_DST"
+  [[ "$IS_STAGED" == "0" ]] && chown root:root "$UPDATER_DST"
   ln -sf /opt/rep/updater/rep-updater "${ROOT}/usr/local/bin/rep-updater"
+
   install -m 0644 "$SCRIPT_DIR/rep-updater.service" "${ROOT}/etc/systemd/system/rep-updater.service"
   install -m 0644 "$SCRIPT_DIR/rep-updater.timer" "${ROOT}/etc/systemd/system/rep-updater.timer"
   if [[ -f "$SCRIPT_DIR/../../docs/UPDATE_SYSTEM.md" ]]; then
     install -m 0644 "$SCRIPT_DIR/../../docs/UPDATE_SYSTEM.md" "${ROOT}/opt/rep/share/doc/rep/UPDATE_SYSTEM.md"
-  fi
-  if [[ "$IS_STAGED" == "0" ]]; then
-    install -d -m 0700 -o rep-updater -g rep-updater /var/lib/rep/update-state /var/log/rep/updater /opt/rep/staging /opt/rep/source
-    chown root:root /opt/rep/updater/rep-updater
-  else
-    install -d -m 0700 "${ROOT}/var/lib/rep/update-state" "${ROOT}/var/log/rep/updater"
   fi
   if [[ ! -f "${ROOT}/etc/rep/update.conf" ]]; then
     cat > "${ROOT}/etc/rep/update.conf" <<'EOF'
@@ -314,16 +359,16 @@ verify_integrity=true
 [paths]
 versions_dir=/opt/rep/versions
 staging_dir=/opt/rep/staging
-state_dir=/var/lib/rep/update-state
-log_dir=/var/log/rep/updater
+state_dir=/var/lib/rep-updater
+log_dir=/var/log/rep-updater
 
 [logging]
 enabled=true
 max_size_mb=10
 retention=5
 EOF
-    chmod 0640 "${ROOT}/etc/rep/update.conf"
-    [[ "$IS_STAGED" == "0" ]] && chown root:rep-updater "${ROOT}/etc/rep/update.conf"
+    chmod 0644 "${ROOT}/etc/rep/update.conf"
+    [[ "$IS_STAGED" == "0" ]] && chown root:root "${ROOT}/etc/rep/update.conf"
   fi
 fi
 
@@ -332,7 +377,7 @@ install -m 0644 "$SCRIPT_DIR/rep-tmpfiles.conf" "${ROOT}/usr/lib/tmpfiles.d/rep.
 if [[ -n "$CLIENT_BIN" ]]; then
   install -m 0644 "$SCRIPT_DIR/rep.desktop" "${ROOT}/usr/share/applications/rep.desktop"
 fi
-ln -sf /opt/rep/bin/rep-launcher "${ROOT}/usr/local/bin/rep-launcher"
+ln -sf /opt/rep/current/bin/rep-launcher "${ROOT}/usr/local/bin/rep-launcher"
 
 # 6. Activación según modo solicitado
 echo "[6/6] Finalizando instalación (modo=${INSTALL_MODE}, staging=${IS_STAGED})..."
@@ -352,5 +397,5 @@ if [[ "$IS_STAGED" == "0" ]]; then
     echo "Aviso: 'systemctl' no está disponible; servicio instalado pero no habilitado automáticamente." >&2
   fi
 else
-  echo "Instalación aislada (staging) completada en: ${ROOT}"
+  echo "Instalación aislada (staging) completada en: ${ROOT} (release=${RELEASE_ID})"
 fi

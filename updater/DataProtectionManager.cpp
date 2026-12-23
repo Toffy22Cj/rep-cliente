@@ -9,7 +9,8 @@
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
-#include <QMap>
+#include <QProcess>
+#include <QProcessEnvironment>
 #include <QSaveFile>
 #include <QTemporaryDir>
 #include <sqlite3.h>
@@ -25,51 +26,6 @@
 namespace RepUpdater {
 
 namespace {
-
-bool execSql(sqlite3 *db, const QByteArray &sql, QString *errorOut)
-{
-    char *errMsg = nullptr;
-    const int rc = sqlite3_exec(db, sql.constData(), nullptr, nullptr, &errMsg);
-    if (rc != SQLITE_OK) {
-        if (errorOut)
-            *errorOut = errMsg ? QString::fromUtf8(errMsg) : QString::fromUtf8(sqlite3_errmsg(db));
-        if (errMsg)
-            sqlite3_free(errMsg);
-        return false;
-    }
-    return true;
-}
-
-bool ensureMigrationsTable(sqlite3 *db, QString *errorOut)
-{
-    static const QByteArray kSql =
-        "CREATE TABLE IF NOT EXISTS _rep_schema_migrations ("
-        "version TEXT PRIMARY KEY NOT NULL,"
-        "checksum TEXT NOT NULL,"
-        "applied_at TEXT NOT NULL"
-        ");";
-    return execSql(db, kSql, errorOut);
-}
-
-bool loadAppliedMap(sqlite3 *db, QMap<QString, QString> *mapOut, QString *errorOut)
-{
-    sqlite3_stmt *stmt = nullptr;
-    if (sqlite3_prepare_v2(db, "SELECT version, checksum FROM _rep_schema_migrations ORDER BY version ASC;",
-                           -1, &stmt, nullptr) != SQLITE_OK) {
-        if (errorOut)
-            *errorOut = QString::fromUtf8(sqlite3_errmsg(db));
-        return false;
-    }
-    while (sqlite3_step(stmt) == SQLITE_ROW) {
-        const auto *v = sqlite3_column_text(stmt, 0);
-        const auto *c = sqlite3_column_text(stmt, 1);
-        if (v && c)
-            mapOut->insert(QString::fromUtf8(reinterpret_cast<const char *>(v)),
-                           QString::fromUtf8(reinterpret_cast<const char *>(c)));
-    }
-    sqlite3_finalize(stmt);
-    return true;
-}
 
 void fsyncPath(const QString &p, bool isDir = false)
 {
@@ -153,167 +109,57 @@ ProtectedBackupRecord DataProtectionManager::createVerifiedBackup(const QString 
     return rec;
 }
 
-QStringList DataProtectionManager::listAppliedMigrations(const QString &dbPath, QString *errorOut)
+QStringList DataProtectionManager::listSqlxMigrations(const QString &dbPath, QString *errorOut)
 {
+    QStringList versions;
     sqlite3 *db = nullptr;
     if (sqlite3_open_v2(QFile::encodeName(dbPath).constData(), &db, SQLITE_OPEN_READONLY, nullptr) != SQLITE_OK || !db) {
         if (errorOut)
             *errorOut = db ? QString::fromUtf8(sqlite3_errmsg(db)) : QStringLiteral("No se pudo abrir SQLite");
         if (db)
             sqlite3_close(db);
-        return {};
+        return versions;
     }
-    QMap<QString, QString> applied;
-    loadAppliedMap(db, &applied, nullptr);
+
+    sqlite3_stmt *stmt = nullptr;
+    const int rc = sqlite3_prepare_v2(
+        db,
+        "SELECT version, description FROM _sqlx_migrations WHERE success = 1 ORDER BY version ASC;",
+        -1, &stmt, nullptr);
+    if (rc == SQLITE_OK && stmt) {
+        while (sqlite3_step(stmt) == SQLITE_ROW) {
+            const qint64 ver = sqlite3_column_int64(stmt, 0);
+            const auto *desc = sqlite3_column_text(stmt, 1);
+            const QString descStr = desc ? QString::fromUtf8(reinterpret_cast<const char *>(desc)) : QString();
+            versions.append(descStr.isEmpty() ? QString::number(ver)
+                                              : QStringLiteral("%1_%2").arg(ver).arg(descStr));
+        }
+        sqlite3_finalize(stmt);
+    }
     sqlite3_close(db);
-    return applied.keys();
+    return versions;
 }
 
-bool DataProtectionManager::runPendingMigrationsOnDb(const QString &dbPath,
-                                                     const QStringList &sqlFiles,
-                                                     QStringList *appliedOut,
-                                                     QStringList *skippedOut,
-                                                     QString *failedVersionOut,
-                                                     QString *errorOut)
+MigrationDryRunResult DataProtectionManager::dryRunMigrationsWithCandidate(
+    const QString &dbPath,
+    const QString &candidateServerBin,
+    const QString &backupDir,
+    bool backendRunning,
+    bool requireBackup,
+    int retentionCount,
+    int timeoutMs) const
 {
-    sqlite3 *db = nullptr;
-    if (sqlite3_open_v2(QFile::encodeName(dbPath).constData(), &db, SQLITE_OPEN_READWRITE, nullptr) != SQLITE_OK || !db) {
-        if (errorOut)
-            *errorOut = db ? QString::fromUtf8(sqlite3_errmsg(db)) : QStringLiteral("No se pudo abrir SQLite");
-        if (db)
-            sqlite3_close(db);
-        return false;
-    }
-    sqlite3_busy_timeout(db, 5000);
+    MigrationDryRunResult res;
 
-    if (!execSql(db, "PRAGMA foreign_keys = ON;", errorOut) || !ensureMigrationsTable(db, errorOut)) {
-        sqlite3_close(db);
-        return false;
-    }
-
-    QMap<QString, QString> alreadyApplied;
-    if (!loadAppliedMap(db, &alreadyApplied, errorOut)) {
-        sqlite3_close(db);
-        return false;
-    }
-
-    for (const QString &filePath : sqlFiles) {
-        const QString version = QFileInfo(filePath).fileName();
-        QString hashErr;
-        const QString checksum = BuildManager::computeFileSha256(filePath, &hashErr);
-        if (checksum.isEmpty()) {
-            if (failedVersionOut) *failedVersionOut = version;
-            if (errorOut) *errorOut = hashErr;
-            sqlite3_close(db);
-            return false;
-        }
-
-        if (alreadyApplied.contains(version)) {
-            if (alreadyApplied.value(version) != checksum) {
-                if (failedVersionOut) *failedVersionOut = version;
-                if (errorOut) {
-                    *errorOut = QStringLiteral("La migración ya aplicada '%1' fue alterada (checksum distinto)")
-                                    .arg(version);
-                }
-                sqlite3_close(db);
-                return false;
-            }
-            if (skippedOut)
-                skippedOut->append(version);
-            continue;
-        }
-
-        QFile sqlFile(filePath);
-        if (!sqlFile.open(QIODevice::ReadOnly)) {
-            if (failedVersionOut) *failedVersionOut = version;
-            if (errorOut) *errorOut = QStringLiteral("No se pudo leer migración %1").arg(filePath);
-            sqlite3_close(db);
-            return false;
-        }
-        const QByteArray sqlContent = sqlFile.readAll();
-        sqlFile.close();
-
-        if (!execSql(db, "BEGIN IMMEDIATE;", errorOut)) {
-            if (failedVersionOut) *failedVersionOut = version;
-            sqlite3_close(db);
-            return false;
-        }
-
-        QString migErr;
-        if (!execSql(db, sqlContent, &migErr)) {
-            execSql(db, "ROLLBACK;", nullptr);
-            if (failedVersionOut) *failedVersionOut = version;
-            if (errorOut)
-                *errorOut = QStringLiteral("Error aplicando migración '%1': %2").arg(version, migErr);
-            sqlite3_close(db);
-            return false;
-        }
-
-        // Registrar versión aplicada dentro de la misma transacción
-        sqlite3_stmt *ins = nullptr;
-        const int prepRc = sqlite3_prepare_v2(
-            db, "INSERT INTO _rep_schema_migrations(version, checksum, applied_at) VALUES(?1, ?2, ?3);",
-            -1, &ins, nullptr);
-        if (prepRc != SQLITE_OK || !ins) {
-            execSql(db, "ROLLBACK;", nullptr);
-            if (failedVersionOut) *failedVersionOut = version;
-            if (errorOut) *errorOut = QString::fromUtf8(sqlite3_errmsg(db));
-            sqlite3_close(db);
-            return false;
-        }
-        const QByteArray vUtf = version.toUtf8();
-        const QByteArray cUtf = checksum.toUtf8();
-        const QByteArray tsUtf = QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs).toUtf8();
-        sqlite3_bind_text(ins, 1, vUtf.constData(), vUtf.size(), SQLITE_TRANSIENT);
-        sqlite3_bind_text(ins, 2, cUtf.constData(), cUtf.size(), SQLITE_TRANSIENT);
-        sqlite3_bind_text(ins, 3, tsUtf.constData(), tsUtf.size(), SQLITE_TRANSIENT);
-        const int stepRc = sqlite3_step(ins);
-        sqlite3_finalize(ins);
-
-        if (stepRc != SQLITE_DONE || !execSql(db, "COMMIT;", errorOut)) {
-            execSql(db, "ROLLBACK;", nullptr);
-            if (failedVersionOut) *failedVersionOut = version;
-            if (errorOut && errorOut->isEmpty())
-                *errorOut = QString::fromUtf8(sqlite3_errmsg(db));
-            sqlite3_close(db);
-            return false;
-        }
-
-        if (appliedOut)
-            appliedOut->append(version);
-    }
-
-    sqlite3_close(db);
-    return true;
-}
-
-MigrationResult DataProtectionManager::applyMigrations(const QString &dbPath,
-                                                       const QString &migrationsDir,
-                                                       const QString &backupDir,
-                                                       bool backendRunning,
-                                                       bool requireBackup,
-                                                       int retentionCount) const
-{
-    MigrationResult res;
-
-    QDir mDir(migrationsDir);
-    if (!mDir.exists()) {
-        res.errorMessage = QStringLiteral("Directorio de migraciones inexistente: %1").arg(migrationsDir);
+    const QFileInfo binInfo(candidateServerBin);
+    if (!binInfo.exists() || !binInfo.isFile() || !binInfo.isExecutable()) {
+        res.errorMessage = QStringLiteral("Binario candidato rep-server inexistente o no ejecutable: %1").arg(candidateServerBin);
         return res;
     }
 
-    QStringList sqlFiles;
-    const QFileInfoList entries = mDir.entryInfoList({QStringLiteral("*.sql")}, QDir::Files, QDir::Name);
-    for (const QFileInfo &fi : entries)
-        sqlFiles.append(fi.absoluteFilePath());
+    res.beforeSqlxVersions = listSqlxMigrations(dbPath);
 
-    if (sqlFiles.isEmpty()) {
-        res.ok = true;
-        res.dryRunPassed = true;
-        return res;
-    }
-
-    // 1. Backup obligatorio antes de cualquier migración (Sección 8.1)
+    // 1. Backup obligatorio antes de cualquier prueba de migración
     if (requireBackup) {
         res.backup = createVerifiedBackup(dbPath, backupDir, backendRunning, retentionCount);
         if (!res.backup.ok) {
@@ -323,70 +169,87 @@ MigrationResult DataProtectionManager::applyMigrations(const QString &dbPath,
         res.backupCreated = true;
     }
 
-    // 2. Dry-run obligatorio sobre una copia temporal aislada (Sección 8.2)
+    // 2. Preparar copia temporal aislada de la BD (jamás se toca producción en el dry-run)
     QTemporaryDir dryTmp;
     if (!dryTmp.isValid()) {
-        res.errorMessage = QStringLiteral("No se pudo crear directorio temporal para dry-run de migraciones");
+        res.errorMessage = QStringLiteral("No se pudo crear directorio temporal para dry-run SQLx");
         return res;
     }
     const QString dryDbPath = QDir(dryTmp.path()).filePath(QStringLiteral("dryrun.db"));
     if (res.backupCreated) {
         if (!QFile::copy(res.backup.backupPath, dryDbPath)) {
-            res.errorMessage = QStringLiteral("No se pudo copiar respaldo para dry-run");
+            res.errorMessage = QStringLiteral("No se pudo copiar respaldo para dry-run SQLx");
             return res;
         }
     } else {
         const auto tmpBak = RepLauncher::SqliteBackupManager::createBackup(dbPath, dryTmp.path(), backendRunning, 1);
         if (!tmpBak.ok || !QFile::copy(tmpBak.backupFilePath, dryDbPath)) {
-            res.errorMessage = QStringLiteral("No se pudo preparar copia temporal para dry-run");
+            res.errorMessage = QStringLiteral("No se pudo preparar copia temporal para dry-run SQLx");
             return res;
         }
     }
 
-    QStringList dryApplied, drySkipped;
-    QString dryFailed, dryErr;
-    if (!runPendingMigrationsOnDb(dryDbPath, sqlFiles, &dryApplied, &drySkipped, &dryFailed, &dryErr)) {
-        res.failedVersion = dryFailed;
-        res.errorMessage = QStringLiteral("Dry-run de migración fallido (BD de producción intacta): %1").arg(dryErr);
+    // 3. Ejecutar el binario candidato real (`rep-server --migrate-only`) sobre la copia temporal
+    QProcess proc;
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.insert(QStringLiteral("DATABASE_URL"), QStringLiteral("sqlite://%1?mode=rwc").arg(dryDbPath));
+    env.insert(QStringLiteral("REP_HOME"), dryTmp.path());
+    env.insert(QStringLiteral("REP_DESCUBRIMIENTO"), QStringLiteral("false"));
+    env.insert(QStringLiteral("REP_MDNS"), QStringLiteral("false"));
+    env.insert(QStringLiteral("REP_HOTSPOT"), QStringLiteral("false"));
+    proc.setProcessEnvironment(env);
+    proc.setProcessChannelMode(QProcess::MergedChannels);
+    proc.start(binInfo.absoluteFilePath(), {QStringLiteral("--migrate-only")});
+
+    if (!proc.waitForStarted(5000)) {
+        res.errorMessage = QStringLiteral("No se pudo iniciar candidato para dry-run SQLx: %1").arg(proc.errorString());
+        return res;
+    }
+    if (!proc.waitForFinished(qMax(2000, timeoutMs))) {
+        proc.terminate();
+        if (!proc.waitForFinished(2000))
+            proc.kill();
+        res.errorMessage = QStringLiteral("Timeout ejecutando dry-run SQLx (%1 ms)").arg(timeoutMs);
+        return res;
+    }
+    if (proc.exitStatus() != QProcess::NormalExit || proc.exitCode() != 0) {
+        const QString out = QString::fromUtf8(proc.readAll()).right(600).trimmed();
+        res.errorMessage = QStringLiteral("Dry-run SQLx fallido (código=%1; BD de producción intacta): %2")
+                               .arg(proc.exitCode())
+                               .arg(out);
         return res;
     }
 
-    QString dryInt;
-    if (!verifyDatabase(dryDbPath, &dryInt)) {
-        res.errorMessage = QStringLiteral("Copia dry-run falló PRAGMA integrity_check: %1").arg(dryInt);
-        return res;
-    }
-    res.dryRunPassed = true;
-
-    // Si todas las migraciones ya estaban aplicadas, no tocamos la BD real
-    if (dryApplied.isEmpty()) {
-        res.ok = true;
-        res.skippedVersions = drySkipped;
-        return res;
-    }
-
-    // 3. Aplicar transaccionalmente en la base real
-    if (!runPendingMigrationsOnDb(dbPath, sqlFiles, &res.appliedVersions, &res.skippedVersions,
-                                  &res.failedVersion, &res.errorMessage)) {
-        return res;
-    }
-
-    // 4. Verificación final de integridad y permisos 0600
+    // 4. Verificar integridad física de la copia tras las migraciones SQLx
     QString postInt;
-    if (!verifyDatabase(dbPath, &postInt)) {
-        res.errorMessage = QStringLiteral("La BD tras migrar falló PRAGMA integrity_check: %1").arg(postInt);
+    if (!verifyDatabase(dryDbPath, &postInt)) {
+        res.errorMessage = QStringLiteral("Copia dry-run falló PRAGMA integrity_check tras migrar: %1").arg(postInt);
         return res;
     }
-    RepLauncher::ConfigManager::hardenFilePermissions(dbPath);
+
+    res.afterSqlxVersions = listSqlxMigrations(dryDbPath);
+    res.dryRunPassed = true;
     res.ok = true;
+    if (m_logger)
+        m_logger->info(QStringLiteral("DataProtectionManager"),
+                       QStringLiteral("Dry-run SQLx exitoso (%1 -> %2 migraciones)")
+                           .arg(res.beforeSqlxVersions.size())
+                           .arg(res.afterSqlxVersions.size()));
     return res;
 }
 
 bool DataProtectionManager::restoreFromBackup(const QString &backupPath,
                                               const QString &targetDbPath,
                                               const QString &expectedSha256,
+                                              bool backendRunning,
                                               QString *errorOut) const
 {
+    if (backendRunning) {
+        if (errorOut)
+            *errorOut = QStringLiteral("No se puede restaurar la base de datos mientras el backend está en ejecución");
+        return false;
+    }
+
     if (!QFileInfo::exists(backupPath)) {
         if (errorOut)
             *errorOut = QStringLiteral("Archivo de respaldo inexistente: %1").arg(backupPath);
@@ -424,7 +287,7 @@ bool DataProtectionManager::restoreFromBackup(const QString &backupPath,
     RepLauncher::ConfigManager::hardenFilePermissions(tmpDst);
     fsyncPath(tmpDst, false);
 
-    // Retirar WAL/SHM obsoletos antes de promover el archivo restaurado
+    // Retirar WAL/SHM obsoletos antes de promover el archivo restaurado (backend garantizado detenido)
     QFile::remove(targetDbPath + QStringLiteral("-wal"));
     QFile::remove(targetDbPath + QStringLiteral("-shm"));
 

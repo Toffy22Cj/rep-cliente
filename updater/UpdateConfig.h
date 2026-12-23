@@ -71,8 +71,8 @@ struct UpdateConfig
     // [paths] (rutas absolutas separadas de producción y datos)
     QString versionsDir = QStringLiteral("/opt/rep/versions");
     QString stagingDir = QStringLiteral("/opt/rep/staging");
-    QString stateDir = QStringLiteral("/var/lib/rep/update-state");
-    QString logDir = QStringLiteral("/var/log/rep/updater");
+    QString stateDir = QStringLiteral("/var/lib/rep-updater");
+    QString logDir = QStringLiteral("/var/log/rep-updater");
 
     // [logging]
     bool loggingEnabled = true;

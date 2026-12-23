@@ -119,14 +119,35 @@ ApplicationWindow {
     Component { id: teacherDashboard; TeacherDashboard {} }
     Component { id: adminDashboard; AdminDashboard {} }
 
-    // Cierre de sesión (manual o por token expirado): volver al login vaciando la pila
+    // Sincronización autoritativa con el servidor al restaurar sesión (rol y cambio obligatorio de contraseña)
+    ApiRequests { id: sessionSync }
+    Component.onCompleted: {
+        if (sessionManager.isAuthenticated) {
+            sessionSync.get("/perfil", datos => {
+                if (datos && datos.id) {
+                    sessionManager.sincronizarPerfilServidor(
+                        datos.id,
+                        datos.nombre || "",
+                        datos.apellido || "",
+                        datos.correo || "",
+                        datos.rol || "",
+                        !!datos.debeCambiarContrasena
+                    )
+                }
+            })
+        }
+    }
+
+    // Cierre de sesión (manual o por token expirado) y cambio obligatorio de contraseña
     Connections {
         target: sessionManager
         function onSessionChanged() {
             if (!sessionManager.isAuthenticated) {
                 stackView.replace(null, loginComponent)
-            } else if (!sessionManager.debeCambiarContrasena && stackView.currentItem
-                       && stackView.currentItem.obligatorio === true) {
+            } else if (sessionManager.debeCambiarContrasena) {
+                if (!stackView.currentItem || stackView.currentItem.obligatorio !== true)
+                    stackView.replace(null, Qt.resolvedUrl("pages/PerfilPage.qml"), { obligatorio: true })
+            } else if (stackView.currentItem && stackView.currentItem.obligatorio === true) {
                 // Contraseña ya cambiada: se habilita el panel del rol
                 stackView.replace(null, dashboardFor(sessionManager.userRole))
             }

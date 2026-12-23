@@ -109,6 +109,8 @@ public:
 
     static QList<ChangedFile> parseNameStatusOutput(const QString &output);
     static bool isValidCommitHash(const QString &hash);
+    /** Valida nombres de remoto o rama Git contra inyección de opciones (no permite '-' inicial ni '..'). */
+    static bool isValidGitRefName(const QString &name);
 
 private:
     struct CmdResult

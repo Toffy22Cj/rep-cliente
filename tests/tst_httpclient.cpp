@@ -94,6 +94,27 @@ private slots:
         QVERIFY(!HttpClient::leerConRespaldo(r, cuerpo));
         r->deleteLater();
     }
+
+    void cambioContrasenaObligatorioBloqueaSesionEnCliente()
+    {
+        ServidorFalso s;
+        s.responder(403, R"({"code":"CAMBIO_CONTRASENA_OBLIGATORIO","message":"Debe cambiar su contraseña"})");
+
+        AuthUsuarioDTO u;
+        u.id = 7;
+        u.nombre = QStringLiteral("Admin");
+        u.rol = Rol::ADMIN;
+        u.debeCambiarContrasena = false;
+        SessionManager::instance().setSession(u, QStringLiteral("tok.test.val"));
+        QCOMPARE(SessionManager::instance().debeCambiarContrasena(), false);
+
+        QNetworkReply *r = get(s.base() + "/admin/usuarios", QStringLiteral("tok.test.val"));
+        const QString msg = HttpClient::errorMessage(r);
+        QCOMPARE(msg, QStringLiteral("Debe cambiar su contraseña"));
+        QCOMPARE(SessionManager::instance().debeCambiarContrasena(), true);
+        r->deleteLater();
+        SessionManager::instance().clear();
+    }
 };
 
 QTEST_GUILESS_MAIN(TstHttpClient)

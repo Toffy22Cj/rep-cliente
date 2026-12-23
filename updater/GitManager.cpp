@@ -44,6 +44,17 @@ bool GitManager::isValidCommitHash(const QString &hash)
     return reHex.match(hash.trimmed()).hasMatch();
 }
 
+bool GitManager::isValidGitRefName(const QString &name)
+{
+    const QString t = name.trimmed();
+    if (t.isEmpty() || t.startsWith(QLatin1Char('-')) || t.startsWith(QLatin1Char('/')) || t.endsWith(QLatin1Char('/')))
+        return false;
+    if (t.contains(QStringLiteral("..")) || t.contains(QStringLiteral("@{")) || t.contains(QStringLiteral("//")))
+        return false;
+    static const QRegularExpression reRef(QStringLiteral("^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$"));
+    return reRef.match(t).hasMatch();
+}
+
 bool GitManager::isLocalFilesystemUrl(const QString &url)
 {
     const QString t = url.trimmed();
@@ -219,7 +230,15 @@ GitCheckResult GitManager::verifyRepository(const RepoTarget &target) const
 
     // 2. Verificar el remoto configurado y su URL esperada
     const QString remoteName = target.remoteName.isEmpty() ? QStringLiteral("origin") : target.remoteName;
-    const CmdResult remoteRes = runGit(target.localPath, {QStringLiteral("remote"), QStringLiteral("get-url"), remoteName}, kLocalGitTimeoutMs);
+    const QString managedBranch = target.branch.isEmpty() ? QStringLiteral("main") : target.branch;
+    if (!isValidGitRefName(remoteName) || !isValidGitRefName(managedBranch)) {
+        res.status = GitStatus::InvalidRemote;
+        res.message = QStringLiteral("Nombre de remoto o rama inválido/inseguro: '%1' / '%2'")
+                          .arg(remoteName, managedBranch);
+        return res;
+    }
+
+    const CmdResult remoteRes = runGit(target.localPath, {QStringLiteral("remote"), QStringLiteral("get-url"), QStringLiteral("--"), remoteName}, kLocalGitTimeoutMs);
     if (remoteRes.exitCode != 0 || remoteRes.stdOut.trimmed().isEmpty()) {
         res.status = GitStatus::InvalidRemote;
         res.message = QStringLiteral("Remoto '%1' no configurado en %2").arg(remoteName, target.localPath);
@@ -239,7 +258,6 @@ GitCheckResult GitManager::verifyRepository(const RepoTarget &target) const
     }
 
     // 3. Verificar que la rama actual coincide estrictamente con la rama administrada (nunca cambiar de rama)
-    const QString managedBranch = target.branch.isEmpty() ? QStringLiteral("main") : target.branch;
     const CmdResult branchRes = runGit(target.localPath, {QStringLiteral("symbolic-ref"), QStringLiteral("--short"), QStringLiteral("HEAD")}, kLocalGitTimeoutMs);
     if (branchRes.exitCode != 0) {
         res.status = GitStatus::WrongBranch;
@@ -297,10 +315,10 @@ GitCheckResult GitManager::checkForUpdates(const RepoTarget &target,
                            .arg(target.name, remoteName, managedBranch));
     }
 
-    // 1. Consulta remota controlada con timeout
+    // 1. Consulta remota controlada con timeout (separador '--' previene inyección de opciones)
     const CmdResult fetchRes = runGit(
         target.localPath,
-        {QStringLiteral("fetch"), QStringLiteral("--no-tags"), remoteName, managedBranch},
+        {QStringLiteral("fetch"), QStringLiteral("--no-tags"), QStringLiteral("--"), remoteName, managedBranch},
         fetchTimeoutMs,
         allowFileProto);
 

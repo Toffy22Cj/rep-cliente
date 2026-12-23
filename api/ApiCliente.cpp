@@ -190,7 +190,9 @@ void ApiCliente::descargar(const QString &ruta)
             nombre = QUrl::fromPercentEncoding(disposicion.mid(utf8 + 17).section(';', 0, 0).toUtf8());
         else if (disposicion.contains(QLatin1String("filename=")))
             nombre = disposicion.section(QLatin1String("filename="), 1).section(';', 0, 0).remove('"');
-        nombre.replace('/', '_').replace('\\', '_');
+        nombre.replace('/', '_').replace('\\', '_').replace(QStringLiteral(".."), QStringLiteral("_"));
+        if (nombre.trimmed().isEmpty())
+            nombre = QStringLiteral("archivo");
 
         const QString dir = AlmacenLocal::directorioUsuario() + "/archivos";
         QDir().mkpath(dir);

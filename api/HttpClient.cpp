@@ -94,7 +94,16 @@ QString errorMessage(QNetworkReply *reply)
         return QStringLiteral("Su sesión ha expirado. Inicie sesión nuevamente.");
     }
 
-    const QString serverMessage = messageFromBody(reply->readAll());
+    const QByteArray rawBody = reply->readAll();
+    if (status == 403 && authenticated) {
+        const QJsonObject obj = QJsonDocument::fromJson(rawBody).object();
+        const QString code = obj.value(QStringLiteral("code")).toString();
+        if (code == QLatin1String("CAMBIO_CONTRASENA_OBLIGATORIO")) {
+            SessionManager::instance().marcarDebeCambiarContrasena(true);
+        }
+    }
+
+    const QString serverMessage = messageFromBody(rawBody);
     if (!serverMessage.isEmpty())
         return serverMessage;
 

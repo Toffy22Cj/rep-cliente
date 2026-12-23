@@ -67,11 +67,34 @@ public:
         emit sessionChanged();
     }
 
-    /** Sustituye el token (p. ej. tras cambiar la contraseña, que invalida el anterior). */
-    /** Tras cambiar la contraseña provisional (no se guarda en el perfil local). */
+    /** Tras cambiar la contraseña provisional (autoridad real en el servidor). */
     Q_INVOKABLE void contrasenaCambiada() {
         if (!m_user.debeCambiarContrasena) return;
         m_user.debeCambiarContrasena = false;
+        emit sessionChanged();
+    }
+
+    /** Activa/desactiva la bandera cuando el servidor responde CAMBIO_CONTRASENA_OBLIGATORIO o /perfil. */
+    Q_INVOKABLE void marcarDebeCambiarContrasena(bool debe) {
+        if (m_user.debeCambiarContrasena == debe) return;
+        m_user.debeCambiarContrasena = debe;
+        emit sessionChanged();
+    }
+
+    /** Sincroniza el estado autoritativo recibido desde GET /perfil (nunca confiar en QSettings para rol/permisos). */
+    Q_INVOKABLE void sincronizarPerfilServidor(long long id,
+                                               const QString &nombre,
+                                               const QString &apellido,
+                                               const QString &correo,
+                                               const QString &rol,
+                                               bool debeCambiar) {
+        if (id > 0) m_user.id = id;
+        if (!nombre.isEmpty()) m_user.nombre = nombre;
+        if (!apellido.isEmpty()) m_user.apellido = apellido;
+        if (!correo.isEmpty()) m_user.correo = correo;
+        if (!rol.isEmpty()) m_user.rol = roleFromString(rol);
+        m_user.debeCambiarContrasena = debeCambiar;
+        saveProfile();
         emit sessionChanged();
     }
 

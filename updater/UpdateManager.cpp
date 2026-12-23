@@ -1,6 +1,8 @@
 #include "UpdateManager.h"
 #include "ConfigManager.h"
+#include "ProcessManager.h"
 
+#include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
 #include <QEventLoop>
@@ -10,8 +12,19 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLockFile>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QNetworkRequest>
 #include <QSaveFile>
 #include <QTimer>
+
+#ifdef Q_OS_UNIX
+#include <cerrno>
+#include <cstring>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 namespace RepUpdater {
 
@@ -84,6 +97,16 @@ UpdateState parseUpdateState(const QString &s)
     return UpdateState::Idle;
 }
 
+QString readTrimmedTextFile(const QString &path)
+{
+    if (path.isEmpty())
+        return {};
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly | QIODevice::Text))
+        return {};
+    return QString::fromUtf8(f.readAll()).trimmed();
+}
+
 } // namespace
 
 UpdateManager::UpdateManager(UpdateConfig config, RepLauncher::LogManager *logger)
@@ -92,6 +115,7 @@ UpdateManager::UpdateManager(UpdateConfig config, RepLauncher::LogManager *logge
     , m_git(logger)
     , m_builder(logger)
     , m_data(logger)
+    , m_selfUpdate(logger)
 {
 }
 
@@ -113,6 +137,49 @@ QString UpdateManager::stateFilePath() const
 QString UpdateManager::historyFilePath() const
 {
     return QDir(m_config.stateDir).filePath(QStringLiteral("history.json"));
+}
+
+bool UpdateManager::writeMaintenanceMarker(const QString &markerPath,
+                                           const QString &txId,
+                                           const QString &phase,
+                                           const QString &reason,
+                                           QString *errorOut)
+{
+    if (markerPath.trimmed().isEmpty())
+        return true;
+    const QFileInfo fi(markerPath);
+    QDir().mkpath(fi.absolutePath());
+
+    QJsonObject obj;
+    obj.insert(QStringLiteral("transactionId"), txId);
+    obj.insert(QStringLiteral("updaterPid"), static_cast<qint64>(QCoreApplication::applicationPid()));
+    obj.insert(QStringLiteral("updaterStartTicks"),
+               static_cast<qint64>(RepLauncher::ProcessManager::readProcessStartTimeTicks(
+                   QCoreApplication::applicationPid())));
+    obj.insert(QStringLiteral("createdAtUtc"), QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs));
+    obj.insert(QStringLiteral("phase"), phase);
+    obj.insert(QStringLiteral("reason"), reason);
+
+    QSaveFile f(markerPath);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Text) ||
+        f.write(QJsonDocument(obj).toJson(QJsonDocument::Indented)) < 0 ||
+        !f.commit()) {
+        if (errorOut)
+            *errorOut = QStringLiteral("No se pudo escribir marcador de mantenimiento %1: %2")
+                            .arg(markerPath, f.errorString());
+        return false;
+    }
+#ifdef Q_OS_UNIX
+    ::chmod(QFile::encodeName(markerPath).constData(), 0640);
+#endif
+    return true;
+}
+
+bool UpdateManager::removeMaintenanceMarker(const QString &markerPath)
+{
+    if (markerPath.trimmed().isEmpty() || !QFileInfo::exists(markerPath))
+        return true;
+    return QFile::remove(markerPath);
 }
 
 QJsonObject UpdateManager::recordToJson(const UpdateTransactionRecord &rec)
@@ -139,7 +206,9 @@ QJsonObject UpdateManager::recordToJson(const UpdateTransactionRecord &rec)
     obj.insert(QStringLiteral("previousReleaseId"), rec.previousReleaseId);
     obj.insert(QStringLiteral("activatedReleaseId"), rec.activatedReleaseId);
     obj.insert(QStringLiteral("selfUpdatePending"), rec.selfUpdatePending);
+    obj.insert(QStringLiteral("selfUpdateCompleted"), rec.selfUpdateCompleted);
     obj.insert(QStringLiteral("rollbackPerformed"), rec.rollbackPerformed);
+    obj.insert(QStringLiteral("databaseRestoredOnRollback"), rec.databaseRestoredOnRollback);
     obj.insert(QStringLiteral("restoredReleaseId"), rec.restoredReleaseId);
     obj.insert(QStringLiteral("failureReason"), rec.failureReason);
     return obj;
@@ -170,7 +239,9 @@ UpdateTransactionRecord UpdateManager::recordFromJson(const QJsonObject &obj)
     rec.previousReleaseId = obj.value(QStringLiteral("previousReleaseId")).toString();
     rec.activatedReleaseId = obj.value(QStringLiteral("activatedReleaseId")).toString();
     rec.selfUpdatePending = obj.value(QStringLiteral("selfUpdatePending")).toBool();
+    rec.selfUpdateCompleted = obj.value(QStringLiteral("selfUpdateCompleted")).toBool();
     rec.rollbackPerformed = obj.value(QStringLiteral("rollbackPerformed")).toBool();
+    rec.databaseRestoredOnRollback = obj.value(QStringLiteral("databaseRestoredOnRollback")).toBool();
     rec.restoredReleaseId = obj.value(QStringLiteral("restoredReleaseId")).toString();
     rec.failureReason = obj.value(QStringLiteral("failureReason")).toString();
     return rec;
@@ -203,7 +274,6 @@ bool UpdateManager::appendHistory(const UpdateTransactionRecord &rec) const
     existing.close();
 
     arr.append(recordToJson(rec));
-    // Limitar historial a las últimas 100 transacciones para acotar disco en Celeron N4500
     while (arr.size() > 100)
         arr.removeFirst();
 
@@ -290,6 +360,82 @@ bool UpdateManager::verifyHealthWithMonitor(const QUrl &baseUrl, int timeoutMs, 
     return healthy;
 }
 
+bool UpdateManager::setBackendMaintenance(const QUrl &baseUrl,
+                                          const QString &tokenPath,
+                                          bool enabled,
+                                          int drainTimeoutMs,
+                                          bool *drainedOut,
+                                          QString *detailOut) const
+{
+    if (drainedOut)
+        *drainedOut = true;
+    if (!baseUrl.isValid() || baseUrl.isEmpty())
+        return true;
+
+    QUrl url(baseUrl);
+    QString basePath = url.path();
+    while (basePath.endsWith(QLatin1Char('/')))
+        basePath.chop(1);
+    url.setPath(basePath + QStringLiteral("/api/admin/system/maintenance"));
+
+    QNetworkRequest req(url);
+    req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+    req.setTransferTimeout(qMax(5000, drainTimeoutMs + 5000));
+    const QString token = readTrimmedTextFile(tokenPath);
+    if (!token.isEmpty())
+        req.setRawHeader("X-Rep-Maintenance-Token", token.toUtf8());
+
+    QJsonObject payload;
+    payload.insert(QStringLiteral("enabled"), enabled);
+    if (enabled)
+        payload.insert(QStringLiteral("drainTimeoutMs"), qBound(100, drainTimeoutMs, 120000));
+
+    QNetworkAccessManager nam;
+    QNetworkReply *reply = nam.post(req, QJsonDocument(payload).toJson(QJsonDocument::Compact));
+    QEventLoop loop;
+    QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
+    loop.exec();
+
+    const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+    const QByteArray body = reply->readAll();
+    const auto err = reply->error();
+    const QString errStr = reply->errorString();
+    reply->deleteLater();
+
+    if (err != QNetworkReply::NoError || status < 200 || status >= 300) {
+        if (detailOut)
+            *detailOut = QStringLiteral("Error comunicando mantenimiento HTTP %1: %2 %3")
+                             .arg(status)
+                             .arg(errStr, QString::fromUtf8(body).left(200));
+        return false;
+    }
+
+    const QJsonObject resp = QJsonDocument::fromJson(body).object();
+    const bool drained = resp.value(QStringLiteral("drained")).toBool(true);
+    if (drainedOut)
+        *drainedOut = drained;
+    if (detailOut) {
+        *detailOut = QStringLiteral("maintenance=%1 drained=%2 inFlight=%3")
+                         .arg(resp.value(QStringLiteral("maintenance")).toBool() ? QStringLiteral("true") : QStringLiteral("false"),
+                              drained ? QStringLiteral("true") : QStringLiteral("false"))
+                         .arg(resp.value(QStringLiteral("inFlightRequests")).toInt());
+    }
+    return true;
+}
+
+bool UpdateManager::exitMaintenanceRecovery(const QString &markerPath,
+                                            const QUrl &baseUrl,
+                                            const QString &tokenPath,
+                                            QString *detailOut) const
+{
+    removeMaintenanceMarker(markerPath);
+    if (baseUrl.isValid() && !baseUrl.isEmpty()) {
+        bool drained = true;
+        return setBackendMaintenance(baseUrl, tokenPath, false, 5000, &drained, detailOut);
+    }
+    return true;
+}
+
 UpdateTransactionRecord UpdateManager::runUpdate(const UpdateRunOptions &opts)
 {
     UpdateTransactionRecord rec;
@@ -299,7 +445,7 @@ UpdateTransactionRecord UpdateManager::runUpdate(const UpdateRunOptions &opts)
     QDir().mkpath(m_config.stateDir);
     RepLauncher::ConfigManager::hardenDirPermissions(m_config.stateDir);
 
-    // 0. Lock exclusivo anti-concurrencia (Sección 12 y 14)
+    // 0. Lock exclusivo anti-concurrencia
     QLockFile lock(lockFilePath());
     lock.setStaleLockTime(0);
     if (!lock.tryLock(0)) {
@@ -358,7 +504,6 @@ UpdateTransactionRecord UpdateManager::runUpdate(const UpdateRunOptions &opts)
     rec.selfUpdatePending = (impact.selfUpdateLauncher || impact.selfUpdateUpdater);
 
     if (!impact.requiresAnyBuildOrAction()) {
-        // Solo documentación o aplicación móvil: sincronizar fast-forward si se pidió activar, sin recompilar
         if (opts.activate) {
             for (const GitCheckResult &gr : gitResults) {
                 if (gr.status != GitStatus::UpdateAvailable)
@@ -449,77 +594,235 @@ UpdateTransactionRecord UpdateManager::runUpdate(const UpdateRunOptions &opts)
                                 .arg(releaseId)
                                 .arg(manifest.artifactSha256.size());
 
-    // Si solo se pidió preparar/compilar (automatic_activation=false y sin --apply)
     if (!opts.activate) {
         rec.activatedReleaseId = QStringLiteral("(pendiente: %1)").arg(releaseId);
         return finishAndArchive(UpdateState::Success);
     }
 
-    // 6. BACKUP_REQUIRED + MIGRACIONES (si existen datos SQLite y migraciones pendientes)
-    const bool hasDb = !opts.sqliteDbPath.isEmpty() && QFileInfo::exists(opts.sqliteDbPath);
-    if (hasDb && (impact.runMigrations || m_config.backupRequiredBeforeMigration)) {
-        transitionTo(rec, UpdateState::BackupRequired);
+    // 6. DRY-RUN SQLx con el binario candidato sobre copia aislada (si BD es accesible y hay migraciones)
+    const bool hasDirectDb = !opts.sqliteDbPath.isEmpty() && QFileInfo(opts.sqliteDbPath).isReadable();
+    const QString candidateServerBin = QDir(releases.releaseDirPath(releaseId)).filePath(QStringLiteral("bin/rep-server"));
+    const QStringList beforeSqlx = hasDirectDb ? DataProtectionManager::listSqlxMigrations(opts.sqliteDbPath) : QStringList{};
 
-        if (impact.runMigrations) {
-            const QString migDir = QDir(backendSrcDir).filePath(QStringLiteral("migrations/sqlite"));
-            if (QDir(migDir).exists()) {
-                const MigrationResult mres = m_data.applyMigrations(
-                    opts.sqliteDbPath, migDir, opts.backupDir,
-                    opts.backendRunning, m_config.backupRequiredBeforeMigration, 7);
-                if (mres.backupCreated) {
-                    rec.backupPath = mres.backup.backupPath;
-                    rec.backupSha256 = mres.backup.sha256;
-                }
-                if (!mres.ok)
-                    return finishAndArchive(mres.backupCreated ? UpdateState::MigrationFailed : UpdateState::BackupFailed,
-                                            mres.errorMessage);
-            }
-        } else if (!opts.backupDir.isEmpty()) {
+    if (hasDirectDb && impact.runMigrations && QFileInfo(candidateServerBin).isExecutable()) {
+        transitionTo(rec, UpdateState::BackupRequired);
+        const MigrationDryRunResult dry = m_data.dryRunMigrationsWithCandidate(
+            opts.sqliteDbPath,
+            candidateServerBin,
+            opts.backupDir,
+            opts.backendRunning,
+            m_config.backupRequiredBeforeMigration,
+            7);
+        if (dry.backupCreated) {
+            rec.backupPath = dry.backup.backupPath;
+            rec.backupSha256 = dry.backup.sha256;
+        }
+        if (!dry.ok) {
+            return finishAndArchive(dry.backupCreated ? UpdateState::MigrationFailed : UpdateState::BackupFailed,
+                                    dry.errorMessage);
+        }
+    }
+
+    // 7. ENTRADA EN MANTENIMIENTO (marcador persistente + drenado atómico HTTP)
+    const auto abortBeforeStop = [&](UpdateState st, const QString &reason) -> UpdateTransactionRecord {
+        removeMaintenanceMarker(opts.maintenanceMarkerPath);
+        if (opts.backendRunning && opts.healthCheckBaseUrl.isValid() && !opts.healthCheckBaseUrl.isEmpty()) {
+            bool ignored = false;
+            setBackendMaintenance(opts.healthCheckBaseUrl, opts.maintenanceTokenPath, false, 5000, &ignored, nullptr);
+        }
+        return finishAndArchive(st, reason);
+    };
+
+    QString markerErr;
+    if (!writeMaintenanceMarker(opts.maintenanceMarkerPath, rec.transactionId,
+                                QStringLiteral("draining"),
+                                QStringLiteral("Ventana de actualización %1").arg(releaseId),
+                                &markerErr)) {
+        return finishAndArchive(UpdateState::ActivationFailed, markerErr);
+    }
+
+    if (opts.backendRunning && opts.healthCheckBaseUrl.isValid() && !opts.healthCheckBaseUrl.isEmpty()) {
+        bool drained = false;
+        QString maintDetail;
+        if (!setBackendMaintenance(opts.healthCheckBaseUrl, opts.maintenanceTokenPath, true,
+                                   opts.drainTimeoutMs, &drained, &maintDetail)) {
+            return abortBeforeStop(UpdateState::ActivationFailed,
+                                   QStringLiteral("No se pudo activar modo mantenimiento en backend: %1").arg(maintDetail));
+        }
+        if (!drained) {
+            return abortBeforeStop(UpdateState::UpdateCancelled,
+                                   QStringLiteral("Timeout drenando operaciones activas (%1); actualización pospuesta").arg(maintDetail));
+        }
+    }
+
+    // 8. BACKUP OBLIGATORIO (delegado vía usuario `rep` o directo si aún no se creó)
+    if (rec.backupPath.isEmpty()) {
+        if (opts.backupCommandHook) {
+            transitionTo(rec, UpdateState::BackupRequired);
+            QString delegatedBakPath, bakErr;
+            if (!opts.backupCommandHook(&delegatedBakPath, &bakErr))
+                return abortBeforeStop(UpdateState::BackupFailed, bakErr);
+            rec.backupPath = delegatedBakPath;
+        } else if (hasDirectDb && !opts.backupDir.isEmpty()) {
+            transitionTo(rec, UpdateState::BackupRequired);
             const ProtectedBackupRecord bak = m_data.createVerifiedBackup(
                 opts.sqliteDbPath, opts.backupDir, opts.backendRunning, 7, m_config.stateDir);
             if (!bak.ok)
-                return finishAndArchive(UpdateState::BackupFailed, bak.errorMessage);
+                return abortBeforeStop(UpdateState::BackupFailed, bak.errorMessage);
             rec.backupPath = bak.backupPath;
             rec.backupSha256 = bak.sha256;
         }
     }
 
-    // 7. ACTIVATING (intercambio atómico de enlace simbólico `current`)
+    // 9. PARADA SEGURA DEL BACKEND + ACTIVACIÓN ATÓMICA DE `/opt/rep/current`
     transitionTo(rec, UpdateState::Activating);
+    writeMaintenanceMarker(opts.maintenanceMarkerPath, rec.transactionId,
+                           QStringLiteral("activating"),
+                           QStringLiteral("Activando %1").arg(releaseId));
+
+    if (opts.stopServiceHook) {
+        QString stopErr;
+        if (!opts.stopServiceHook(releaseId, &stopErr))
+            return abortBeforeStop(UpdateState::ActivationFailed,
+                                   QStringLiteral("Error deteniendo servicio antes de activar: %1").arg(stopErr));
+    }
+
     QString actErr;
-    if (!releases.activateRelease(releaseId, &actErr))
+    if (!releases.activateRelease(releaseId, &actErr)) {
+        // Si falló antes de cambiar el symlink, intentar arrancar el servicio previo;
+        // solo retirar el marcador si el servicio previo logra recuperarse.
+        bool prevRecovered = true;
+        if (opts.startServiceHook && !rec.previousReleaseId.isEmpty()) {
+            QString dummy;
+            prevRecovered = opts.startServiceHook(rec.previousReleaseId, &dummy);
+        }
+        if (prevRecovered)
+            return abortBeforeStop(UpdateState::ActivationFailed, actErr);
         return finishAndArchive(UpdateState::ActivationFailed, actErr);
+    }
     rec.activatedReleaseId = releaseId;
 
-    // 8. HEALTH_CHECK (reinicio controlado + validación dual HTTP; rollback automático si falla)
+    // 10. INICIO DEL SERVICIO (el backend arranca en modo mantenimiento y ejecuta migraciones SQLx) + HEALTH CHECK
     transitionTo(rec, UpdateState::HealthCheck);
+    writeMaintenanceMarker(opts.maintenanceMarkerPath, rec.transactionId,
+                           QStringLiteral("health_check"),
+                           QStringLiteral("Verificando salud de %1").arg(releaseId));
+
     bool healthOk = true;
     QString healthErr;
-    if (opts.restartServiceHook && !opts.restartServiceHook(releaseId, &healthErr)) {
-        healthOk = false;
-    } else if (opts.healthCheckBaseUrl.isValid() && !opts.healthCheckBaseUrl.isEmpty()) {
+    if (opts.startServiceHook) {
+        if (!opts.startServiceHook(releaseId, &healthErr))
+            healthOk = false;
+    } else if (opts.restartServiceHook) {
+        if (!opts.restartServiceHook(releaseId, &healthErr))
+            healthOk = false;
+    }
+
+    if (healthOk && opts.healthCheckBaseUrl.isValid() && !opts.healthCheckBaseUrl.isEmpty()) {
         healthOk = verifyHealthWithMonitor(opts.healthCheckBaseUrl, m_config.healthCheckTimeoutSec * 1000, &healthErr);
     }
 
     if (!healthOk) {
+        // ROLLBACK AUTOMÁTICO (mantiene marcador durante toda la recuperación)
+        writeMaintenanceMarker(opts.maintenanceMarkerPath, rec.transactionId,
+                               QStringLiteral("rollback"),
+                               QStringLiteral("Revertiendo por fallo de salud: %1").arg(healthErr));
+
         if (m_config.rollbackEnabled && !rec.previousReleaseId.isEmpty()) {
+            if (opts.stopServiceHook) {
+                QString dummy;
+                opts.stopServiceHook(releaseId, &dummy);
+            }
+
             QString restoredId, rbErr;
             if (releases.rollbackToPrevious(&restoredId, &rbErr)) {
                 rec.rollbackPerformed = true;
                 rec.restoredReleaseId = restoredId;
-                if (opts.restartServiceHook) {
-                    QString restartPrevErr;
-                    opts.restartServiceHook(restoredId, &restartPrevErr);
+
+                // Solo restaurar BD si:
+                //  1. La ventana de mantenimiento estuvo protegida con marcador (cero tráfico de usuarios)
+                //  2. Existen cambios de esquema SQLx o daño físico detectado antes de pasar health check
+                const bool maintenanceProtected = !opts.maintenanceMarkerPath.trimmed().isEmpty();
+                if (maintenanceProtected && hasDirectDb && !rec.backupPath.isEmpty()) {
+                    const QStringList afterFailedSqlx = DataProtectionManager::listSqlxMigrations(opts.sqliteDbPath);
+                    QString intErr;
+                    const bool dbDamaged = !m_data.verifyDatabase(opts.sqliteDbPath, &intErr);
+                    if (dbDamaged || afterFailedSqlx != beforeSqlx) {
+                        QString restoreErr;
+                        if (m_data.restoreFromBackup(rec.backupPath, opts.sqliteDbPath, rec.backupSha256,
+                                                     /*backendRunning=*/false, &restoreErr)) {
+                            rec.databaseRestoredOnRollback = true;
+                        } else if (m_logger) {
+                            m_logger->error(QStringLiteral("UpdateManager"),
+                                            QStringLiteral("No se pudo restaurar BD tras rollback: %1").arg(restoreErr));
+                        }
+                    }
                 }
-                return finishAndArchive(UpdateState::Rollback,
-                                        QStringLiteral("Health check falló (%1); rollback restauró %2").arg(healthErr, restoredId));
+
+                bool prevStarted = true;
+                QString prevStartErr;
+                if (opts.startServiceHook)
+                    prevStarted = opts.startServiceHook(restoredId, &prevStartErr);
+                else if (opts.restartServiceHook)
+                    prevStarted = opts.restartServiceHook(restoredId, &prevStartErr);
+
+                bool prevHealthy = prevStarted;
+                if (prevHealthy && opts.healthCheckBaseUrl.isValid() && !opts.healthCheckBaseUrl.isEmpty()) {
+                    QString prevHealthErr;
+                    prevHealthy = verifyHealthWithMonitor(opts.healthCheckBaseUrl,
+                                                          m_config.healthCheckTimeoutSec * 1000, &prevHealthErr);
+                }
+
+                // Solo retirar el marcador si la versión restaurada superó el health check
+                if (prevHealthy) {
+                    removeMaintenanceMarker(opts.maintenanceMarkerPath);
+                    if (opts.healthCheckBaseUrl.isValid() && !opts.healthCheckBaseUrl.isEmpty()) {
+                        bool ignored = false;
+                        setBackendMaintenance(opts.healthCheckBaseUrl, opts.maintenanceTokenPath,
+                                              false, 5000, &ignored, nullptr);
+                    }
+                }
+
+                return finishAndArchive(
+                    UpdateState::Rollback,
+                    QStringLiteral("Health check falló (%1); rollback restauró %2%3")
+                        .arg(healthErr, restoredId,
+                             rec.databaseRestoredOnRollback ? QStringLiteral(" + BD restaurada") : QString()));
             }
         }
         return finishAndArchive(UpdateState::ActivationFailed,
                                 QStringLiteral("Health check post-activación falló: %1").arg(healthErr));
     }
 
-    // 9. Sincronizar repositorios locales en fast-forward solo tras verificación exitosa
+    // 11. SELF-UPDATE DE `rep-updater` (solo después de confirmar salud del release/backend)
+    if (opts.enableSelfUpdate && impact.selfUpdateUpdater && !opts.updaterTargetBinaryPath.isEmpty()) {
+        const QString stagedUpdater = QDir(releases.releaseDirPath(releaseId)).filePath(QStringLiteral("bin/rep-updater"));
+        if (QFileInfo(stagedUpdater).isExecutable()) {
+            SelfUpdateRequest sreq;
+            sreq.componentName = QStringLiteral("rep-updater");
+            sreq.candidateBinaryPath = stagedUpdater;
+            sreq.targetBinaryPath = opts.updaterTargetBinaryPath;
+            sreq.expectedSha256 = manifest.artifactSha256.value(QStringLiteral("rep-updater"));
+            sreq.preCheckArgs = {QStringLiteral("--version")};
+            sreq.postActivateVerifyArgs = {QStringLiteral("info")};
+            const SelfUpdateResult sres = m_selfUpdate.applySelfUpdate(sreq);
+            rec.selfUpdateCompleted = sres.ok;
+            if (!sres.ok && m_logger) {
+                m_logger->warn(QStringLiteral("UpdateManager"),
+                               QStringLiteral("Self-update de rep-updater falló (release activo intacto): %1")
+                                   .arg(sres.errorMessage));
+            }
+        }
+    }
+
+    // 12. RETIRAR MARCADOR Y SALIR DE MANTENIMIENTO (solo tras health check OK)
+    removeMaintenanceMarker(opts.maintenanceMarkerPath);
+    if (opts.healthCheckBaseUrl.isValid() && !opts.healthCheckBaseUrl.isEmpty()) {
+        bool ignored = false;
+        setBackendMaintenance(opts.healthCheckBaseUrl, opts.maintenanceTokenPath, false, 5000, &ignored, nullptr);
+    }
+
+    // 13. Sincronizar repositorios locales en fast-forward solo tras verificación exitosa
     for (const GitCheckResult &gr : gitResults) {
         if (gr.status != GitStatus::UpdateAvailable)
             continue;
@@ -538,7 +841,9 @@ UpdateTransactionRecord UpdateManager::runUpdate(const UpdateRunOptions &opts)
 UpdateTransactionRecord UpdateManager::performManualRollback(
     const QString &currentLinkPath,
     const std::function<bool(const QString &, QString *)> &restartHook,
-    const QUrl &healthCheckUrl)
+    const QUrl &healthCheckUrl,
+    const QString &maintenanceMarkerPath,
+    const QString &maintenanceTokenPath)
 {
     UpdateTransactionRecord rec;
     rec.transactionId = QStringLiteral("rb-%1").arg(QDateTime::currentDateTimeUtc().toString(QStringLiteral("yyyyMMdd-HHmmss-zzz")));
@@ -557,8 +862,12 @@ UpdateTransactionRecord UpdateManager::performManualRollback(
     ReleaseManager releases(m_config.versionsDir, currentLinkPath, m_logger);
     rec.previousReleaseId = releases.activeReleaseId();
 
+    writeMaintenanceMarker(maintenanceMarkerPath, rec.transactionId,
+                           QStringLiteral("rollback"), QStringLiteral("Rollback manual"));
+
     QString restoredId, err;
     if (!releases.rollbackToPrevious(&restoredId, &err)) {
+        removeMaintenanceMarker(maintenanceMarkerPath);
         transitionTo(rec, UpdateState::ActivationFailed, err);
         appendHistory(rec);
         lock.unlock();
@@ -581,6 +890,12 @@ UpdateTransactionRecord UpdateManager::performManualRollback(
         appendHistory(rec);
         lock.unlock();
         return rec;
+    }
+
+    removeMaintenanceMarker(maintenanceMarkerPath);
+    if (healthCheckUrl.isValid() && !healthCheckUrl.isEmpty()) {
+        bool ignored = false;
+        setBackendMaintenance(healthCheckUrl, maintenanceTokenPath, false, 5000, &ignored, nullptr);
     }
 
     transitionTo(rec, UpdateState::Rollback, QStringLiteral("Rollback manual completado hacia %1").arg(restoredId));

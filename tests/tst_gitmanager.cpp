@@ -511,6 +511,38 @@ private slots:
         // build_mobile siempre queda deshabilitado en v1 por principio arquitectónico
         QCOMPARE(monoCfg.buildMobile, false);
     }
+
+    // 14. Seguridad P1: prevención de inyección de opciones Git y clasificación real de CMakeLists.txt
+    void prevencionInyeccionOpcionesGitYClasificacionCMakeLists()
+    {
+        QVERIFY(!GitManager::isValidGitRefName(QStringLiteral("--upload-pack=evil")));
+        QVERIFY(!GitManager::isValidGitRefName(QStringLiteral("-origin")));
+        QVERIFY(!GitManager::isValidGitRefName(QStringLiteral("main..dev")));
+        QVERIFY(!GitManager::isValidGitRefName(QStringLiteral("main@{0}")));
+        QVERIFY(GitManager::isValidGitRefName(QStringLiteral("origin")));
+        QVERIFY(GitManager::isValidGitRefName(QStringLiteral("main")));
+        QVERIFY(GitManager::isValidGitRefName(QStringLiteral("release/1.0")));
+
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        GitFixture fx;
+        QVERIFY(fx.init(tmp));
+
+        RepoTarget evil = fx.target();
+        evil.remoteName = QStringLiteral("--upload-pack=sh");
+        GitManager gm;
+        const GitCheckResult res = gm.verifyRepository(evil);
+        QCOMPARE(res.status, GitStatus::InvalidRemote);
+
+        // Regresión P1: CMakeLists.txt NO debe ignorarse como documentación (.txt)
+        const QList<ChangedFile> cmakeChange = {{QStringLiteral("M"), QStringLiteral("CMakeLists.txt"), {}}};
+        const ChangeImpact imp = ChangeAnalyzer::analyzeRepoFiles(
+            QStringLiteral("cliente"), RepoTopology::MultiRepo, cmakeChange);
+        QCOMPARE(imp.rebuildDesktopClient, true);
+        QCOMPARE(imp.selfUpdateLauncher, true);
+        QCOMPARE(imp.selfUpdateUpdater, true);
+        QCOMPARE(imp.docsOnly, false);
+    }
 };
 
 QTEST_MAIN(TestGitManager)

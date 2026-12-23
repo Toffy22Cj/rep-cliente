@@ -1,8 +1,17 @@
 # Plantilla de privilegios estrictamente restringidos para activación en Ubuntu Server
 # Copiar (tras revisión administrativa) con `sudo visudo -f /etc/sudoers.d/rep-updater`
 #
-# El usuario `rep-updater` NO tiene acceso administrativo general ni puede ejecutar
-# comandos arbitrarios: solo puede reiniciar el servicio tras una activación validada.
+# El usuario `rep-updater` NO tiene acceso general como root ni acceso directo a SQLite:
+#  - Respaldo SQLite delegado únicamente al comando `backup` ejecutado como usuario `rep`.
+#  - Control de ciclo de vida limitado estrictamente a `rep-server-launcher.service`.
 
-Cmnd_Alias REP_CONTROLLED_RESTART = /usr/bin/systemctl restart rep-server-launcher.service, /usr/bin/systemctl status rep-server-launcher.service
-rep-updater ALL=(root) NOPASSWD: REP_CONTROLLED_RESTART
+Cmnd_Alias REP_DELEGATED_BACKUP = /opt/rep/current/bin/rep-launcher --mode server --config /etc/rep/launcher.conf backup
+Cmnd_Alias REP_CONTROLLED_SERVICE = \
+    /usr/bin/systemctl stop rep-server-launcher.service, \
+    /usr/bin/systemctl start rep-server-launcher.service, \
+    /usr/bin/systemctl restart rep-server-launcher.service, \
+    /usr/bin/systemctl is-active rep-server-launcher.service, \
+    /usr/bin/systemctl status rep-server-launcher.service
+
+rep-updater ALL=(rep) NOPASSWD: REP_DELEGATED_BACKUP
+rep-updater ALL=(root) NOPASSWD: REP_CONTROLLED_SERVICE
